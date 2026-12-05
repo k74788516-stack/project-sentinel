@@ -22,6 +22,7 @@ import {
   Box,
   LogOut,
   Zap,
+  Flame,
 } from "lucide-react";
 import { SENTINEL_PAGES, type SentinelPage } from "./ui-helpers";
 
@@ -283,6 +284,16 @@ export function Topbar({
           <Search size={15} />
           <span>Search services, incidents, KB…</span>
           <kbd>⌘ K</kbd>
+        </button>
+
+        <button
+          type="button"
+          className="secondary top-fault-btn"
+          onClick={() => openModal("stress")}
+          title="Run real concurrent HTTP load test (Grafana k6 + Live Runner)"
+        >
+          <Flame size={13} />
+          <span>Stress Test</span>
         </button>
 
         <button

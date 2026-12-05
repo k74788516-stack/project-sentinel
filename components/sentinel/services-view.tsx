@@ -12,6 +12,7 @@ import {
   Server,
   Globe,
   Trash2,
+  Flame,
 } from "lucide-react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts";
 import { ChartContainer, ChartTooltipContent } from "@/components/ui/chart";
@@ -46,6 +47,7 @@ export function ServicesView({
   onOpenConnect,
   onProbeAll,
   probingAll,
+  onOpenStressTest,
 }: {
   services: MonitoredService[];
   selectedServiceId: string | null;
@@ -56,6 +58,7 @@ export function ServicesView({
   onOpenConnect: () => void;
   onProbeAll: () => void;
   probingAll: boolean;
+  onOpenStressTest?: (serviceSlug: string) => void;
 }) {
   const activeId = selectedServiceId || services[0]?.id || "";
   const [detail, setDetail] = useState<ServiceDetailPayload | null>(null);
@@ -357,6 +360,16 @@ export function ServicesView({
                 <RefreshCw size={14} className={probing ? "spin" : ""} />
                 {probing ? "Probing endpoint…" : "Run Live Health Probe"}
               </button>
+              {onOpenStressTest &&
+                detail.service.endpoint_url?.startsWith("https://") && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => onOpenStressTest(detail.service.slug)}
+                  >
+                    <Flame size={14} /> Real Stress Test
+                  </button>
+                )}
               <button
                 type="button"
                 className="secondary"

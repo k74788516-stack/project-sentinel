@@ -53,6 +53,11 @@ import {
   parseTextArchitectureSketch,
 } from "@/lib/sentinel/topology-intelligence";
 import { buildTechnicalServerReportPdf } from "@/lib/sentinel/pdf-report";
+import {
+  executeLiveHttpStressWaves,
+  percentile95,
+  triggerGrafanaK6CloudRun,
+} from "@/lib/sentinel/stress-test";
 
 const THRESHOLDS: AnomalyThresholds = {
   cpuWarningPct: 80,
@@ -853,5 +858,73 @@ describe("Technical Server Operations PDF Report Generator", () => {
     expect(text).toContain("Backend-FixMyCmapus");
     expect(text).toContain("INC-2059");
     expect(text).toContain("Adaption AI Judge");
+  });
+});
+
+describe("Real HTTP & Grafana k6 Stress Test Engine", () => {
+  it("computes p95 latency accurately and rejects private SSRF targets", async () => {
+    expect(percentile95([10, 20, 30, 40, 50, 60, 70, 80, 90, 100])).toBe(100);
+    expect(percentile95([])).toBe(0);
+
+    await expect(
+      executeLiveHttpStressWaves({
+        service: {
+          ...SAMPLE_SERVICE,
+          endpoint_url: "https://127.0.0.1/admin",
+        },
+        preset: "light",
+      }),
+    ).rejects.toThrow(/blocked/i);
+  });
+
+  it("reports missing Stack ID transparently and triggers k6 Cloud run when Stack ID exists", async () => {
+    const prevToken = process.env.GRAFANA_K6_TOKEN;
+    const prevStack = process.env.GRAFANA_K6_STACK_ID;
+    process.env.GRAFANA_K6_TOKEN = "glsa_unit_test_dummy_token";
+    delete process.env.GRAFANA_K6_STACK_ID;
+
+    try {
+      const noStack = await triggerGrafanaK6CloudRun({
+        targetUrl: "https://fixmycampus.vercel.app",
+        serviceName: "FixMyCampus",
+        preset: "light",
+      });
+      expect(noStack.tokenConfigured).toBe(true);
+      expect(noStack.triggered).toBe(false);
+      expect(noStack.reason).toContain("X-Stack-Id");
+
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+      fetchSpy
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ value: [{ id: 101, name: "Default" }] }), {
+            status: 200,
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ id: 202 }), { status: 201 }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ id: 303 }), { status: 200 }),
+        );
+
+      try {
+        const withStack = await triggerGrafanaK6CloudRun({
+          targetUrl: "https://fixmycampus.vercel.app",
+          serviceName: "FixMyCampus",
+          preset: "medium",
+          stackIdOverride: "999111",
+        });
+        expect(withStack.triggered).toBe(true);
+        expect(withStack.testRunId).toBe("303");
+        expect(withStack.dashboardUrl).toBe("https://app.k6.io/runs/303");
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    } finally {
+      if (prevToken === undefined) delete process.env.GRAFANA_K6_TOKEN;
+      else process.env.GRAFANA_K6_TOKEN = prevToken;
+      if (prevStack === undefined) delete process.env.GRAFANA_K6_STACK_ID;
+      else process.env.GRAFANA_K6_STACK_ID = prevStack;
+    }
   });
 });

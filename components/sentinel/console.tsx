@@ -5,9 +5,12 @@ import {
   Activity,
   ArrowUpRight,
   Clock3,
+  Flame,
   Radio,
   RotateCcw,
   Search,
+  Sparkles,
+  Wand2,
   Zap,
   Globe,
 } from "lucide-react";
@@ -32,6 +35,7 @@ import {
   StatusPill,
   ToastBanner,
   formatUtcTime,
+  getFriendlyActionName,
   type SentinelPage,
   type ToastNotice,
 } from "./ui-helpers";
@@ -39,6 +43,11 @@ import {
   FAULT_SCENARIOS,
   type FaultScenarioId,
 } from "@/lib/sentinel/fault-scenarios";
+import {
+  STRESS_PRESETS,
+  type RealStressTestSummary,
+  type StressPresetId,
+} from "@/lib/sentinel/stress-test";
 
 const PAGE_DESCRIPTIONS: Record<SentinelPage, string> = {
   Overview:
@@ -83,7 +92,7 @@ export function SentinelConsole({
   const [incidentDetailOpen, setIncidentDetailOpen] = useState(false);
 
   const [modal, setModal] = useState<
-    "" | "search" | "notifications" | "inject" | "connect"
+    "" | "search" | "notifications" | "inject" | "connect" | "stress"
   >("");
   const [searchQuery, setSearchQuery] = useState("");
   const [toast, setToast] = useState<ToastNotice | null>(null);
@@ -101,6 +110,33 @@ export function SentinelConsole({
   const [persistentFault, setPersistentFault] = useState(false);
   const [injecting, setInjecting] = useState(false);
   const [resetting, setResetting] = useState(false);
+
+  // Live Stress Test (Real HTTPS Load + Grafana k6) state
+  const [stressPreset, setStressPreset] = useState<StressPresetId>("medium");
+  const [stressTargetSlug, setStressTargetSlug] = useState("");
+  const [grafanaStackId, setGrafanaStackId] = useState("");
+  const [useStrictStressSlo, setUseStrictStressSlo] = useState(false);
+  const [strictStressMs, setStrictStressMs] = useState(650);
+  const [stressAutoInvestigate, setStressAutoInvestigate] = useState(true);
+  const [stressRunning, setStressRunning] = useState(false);
+  const [stressFixing, setStressFixing] = useState(false);
+  const [stressResult, setStressResult] = useState<{
+    summary: RealStressTestSummary;
+    incident: {
+      incidentId: string;
+      incidentCode: string;
+      alertsCreated: number;
+    } | null;
+    aiDiagnosis: {
+      model: string;
+      rootCause: string;
+      recommendedAction: string;
+      strategyTitle: string | null;
+      adaptionVerdict: string | null;
+      adaptionScore: number | null;
+    } | null;
+    strictThresholdUsedMs: number;
+  } | null>(null);
 
   const notify = useCallback(
     (kind: ToastNotice["kind"], message: string) => {
@@ -497,6 +533,90 @@ export function SentinelConsole({
     }
   }
 
+  function openStressModal(preferredSlug?: string) {
+    const httpsServices =
+      data?.services.filter((s) => s.endpoint_url?.startsWith("https://")) ?? [];
+    const fallbackSlug = httpsServices[0]?.slug ?? "";
+    setStressTargetSlug(
+      preferredSlug && httpsServices.some((s) => s.slug === preferredSlug)
+        ? preferredSlug
+        : stressTargetSlug && httpsServices.some((s) => s.slug === stressTargetSlug)
+          ? stressTargetSlug
+          : fallbackSlug,
+    );
+    setStressResult(null);
+    setModal("stress");
+  }
+
+  async function runRealStressTest(overrides?: {
+    preset?: StressPresetId;
+    strictMs?: number;
+  }) {
+    const chosenPreset = overrides?.preset ?? stressPreset;
+    const strictOverride =
+      overrides?.strictMs ?? (useStrictStressSlo ? strictStressMs : undefined);
+    setStressRunning(true);
+    try {
+      const res = await fetch("/api/telemetry/stress-test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          serviceSlug: stressTargetSlug || undefined,
+          preset: chosenPreset,
+          grafanaStackId: grafanaStackId.trim() || undefined,
+          strictLatencyThresholdMs: strictOverride,
+          autoInvestigateNow: stressAutoInvestigate,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        summary?: RealStressTestSummary;
+        incident?: {
+          incidentId: string;
+          incidentCode: string;
+          alertsCreated: number;
+        } | null;
+        aiDiagnosis?: {
+          model: string;
+          rootCause: string;
+          recommendedAction: string;
+          strategyTitle: string | null;
+          adaptionVerdict: string | null;
+          adaptionScore: number | null;
+        } | null;
+        strictThresholdUsedMs?: number;
+      };
+      if (!res.ok || !json.summary) {
+        notify("error", json.error || "Live stress test failed.");
+        return;
+      }
+
+      setStressResult({
+        summary: json.summary,
+        incident: json.incident ?? null,
+        aiDiagnosis: json.aiDiagnosis ?? null,
+        strictThresholdUsedMs: json.strictThresholdUsedMs ?? 2500,
+      });
+      setOverviewTab(json.summary.overallErrorRatePct > 1 ? 2 : 1);
+      await refreshDashboard();
+
+      if (json.incident) {
+        notify(
+          "info",
+          `Live stress hit ${json.summary.targetServiceName} (${json.summary.totalRequests} reqs, p95 ${json.summary.overallP95LatencyMs}ms) and opened real incident ${json.incident.incidentCode}!`,
+        );
+      } else {
+        notify(
+          "success",
+          `Live stress finished: ${json.summary.totalRequests} reqs to ${json.summary.targetServiceName} (p95 ${json.summary.overallP95LatencyMs}ms, ${json.summary.overallErrorRatePct}% errors) — stayed healthy!`,
+        );
+      }
+    } finally {
+      setStressRunning(false);
+    }
+  }
+
   async function restoreBaseline() {
     setResetting(true);
     try {
@@ -580,13 +700,17 @@ export function SentinelConsole({
               navigate("Settings");
             } else {
               setSearchQuery("");
+              if (m === "stress") {
+                openStressModal();
+                return;
+              }
               if (m === "inject") {
                 const defaultSlug = FAULT_SCENARIOS[scenarioId].defaultServiceSlug;
                 const validDefault = data.services.find((s) => s.slug === defaultSlug)?.slug;
                 const currentValid = data.services.find((s) => s.slug === targetServiceSlug)?.slug;
                 setTargetServiceSlug(currentValid || validDefault || data.services[0]?.slug || "");
               }
-              setModal(m as "search" | "notifications" | "inject");
+              setModal(m as "search" | "notifications" | "inject" | "stress");
             }
           }}
           menu={() => setMobileMenu(true)}
@@ -649,6 +773,14 @@ export function SentinelConsole({
                   </button>
                   <button
                     type="button"
+                    className="secondary"
+                    onClick={() => openStressModal()}
+                  >
+                    <Flame size={14} />
+                    Real Stress Test
+                  </button>
+                  <button
+                    type="button"
                     className="primary"
                     onClick={() => setModal("inject")}
                   >
@@ -708,6 +840,7 @@ export function SentinelConsole({
                 onOpenConnect={() => setModal("connect")}
                 onProbeAll={() => void runProbeAll(false)}
                 probingAll={probingAll}
+                onOpenStressTest={(slug) => openStressModal(slug)}
               />
             )}
 
@@ -809,6 +942,336 @@ export function SentinelConsole({
           }}
           onNotify={notify}
         />
+      )}
+
+      {modal === "stress" && (
+        <Modal
+          title="Real Live Website Stress Test (Grafana k6 + Live Load)"
+          close={() => setModal("")}
+          wide
+        >
+          <div className="stack">
+            <p className="muted" style={{ margin: 0 }}>
+              Unlike simulated <strong>Fault Inject</strong>, this sends real
+              simultaneous HTTPS traffic directly to your live{" "}
+              <strong>FixMyCampus</strong> website or backend URL and measures
+              real slowdown, HTTP status codes, and live AI recovery.
+            </p>
+
+            {(() => {
+              const httpsServices = data.services.filter((s) =>
+                s.endpoint_url?.startsWith("https://"),
+              );
+              if (httpsServices.length === 0) {
+                return (
+                  <div className="notice">
+                    <Globe size={15} className="amber" />
+                    <span>
+                      Connect at least one live HTTPS website URL in{" "}
+                      <strong>Services</strong> first so Sentinel has a real
+                      public server to stress test.
+                    </span>
+                  </div>
+                );
+              }
+              return (
+                <div className="stack">
+                  <div className="two-col full-width">
+                    <label className="field">
+                      Target Live Website / Backend
+                      <select
+                        value={
+                          httpsServices.some((s) => s.slug === stressTargetSlug)
+                            ? stressTargetSlug
+                            : httpsServices[0].slug
+                        }
+                        onChange={(e) => setStressTargetSlug(e.target.value)}
+                      >
+                        {httpsServices.map((s) => (
+                          <option key={s.id} value={s.slug}>
+                            {s.name} ({s.endpoint_url})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="field">
+                      Traffic Stress Level
+                      <select
+                        value={stressPreset}
+                        onChange={(e) =>
+                          setStressPreset(e.target.value as StressPresetId)
+                        }
+                      >
+                        {(Object.keys(STRESS_PRESETS) as StressPresetId[]).map(
+                          (k) => (
+                            <option key={k} value={k}>
+                              {STRESS_PRESETS[k].label}
+                            </option>
+                          ),
+                        )}
+                      </select>
+                    </label>
+                  </div>
+
+                  <small className="muted">
+                    {STRESS_PRESETS[stressPreset].description}
+                  </small>
+
+                  <div className="code stack full-width">
+                    <label className="inline">
+                      <input
+                        type="checkbox"
+                        checked={useStrictStressSlo}
+                        onChange={(e) =>
+                          setUseStrictStressSlo(e.target.checked)
+                        }
+                      />
+                      <span>
+                        Test tighter response-speed limit during stress (default
+                        workspace limit is{" "}
+                        <strong>
+                          {data.workspace.latency_warning_threshold_ms}ms
+                        </strong>
+                        )
+                      </span>
+                    </label>
+                    {useStrictStressSlo && (
+                      <label className="field">
+                        Flag incident if live p95 speed exceeds (ms)
+                        <input
+                          type="number"
+                          min={150}
+                          max={5000}
+                          value={strictStressMs}
+                          onChange={(e) =>
+                            setStrictStressMs(Number(e.target.value))
+                          }
+                        />
+                      </label>
+                    )}
+
+                    <label className="inline">
+                      <input
+                        type="checkbox"
+                        checked={stressAutoInvestigate}
+                        onChange={(e) =>
+                          setStressAutoInvestigate(e.target.checked)
+                        }
+                      />
+                      <span>
+                        Automatically generate AI Root-Cause Plan &amp; Adaption
+                        Safety Check if load triggers a real incident
+                      </span>
+                    </label>
+
+                    <details>
+                      <summary className="muted">
+                        Grafana Cloud k6 Integration (Token saved on server · Optional Stack ID)
+                      </summary>
+                      <label className="field" style={{ marginTop: 8 }}>
+                        Numeric Grafana X-Stack-Id (optional — leaves built-in real HTTP load active even if blank)
+                        <input
+                          placeholder="e.g. 987654"
+                          value={grafanaStackId}
+                          onChange={(e) => setGrafanaStackId(e.target.value)}
+                        />
+                      </label>
+                    </details>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={stressRunning}
+                    onClick={() => void runRealStressTest()}
+                  >
+                    <Flame size={14} />
+                    {stressRunning
+                      ? `Firing ${STRESS_PRESETS[stressPreset].totalRequests} live HTTPS requests…`
+                      : `Run Real Live Stress Test (${STRESS_PRESETS[stressPreset].totalRequests} requests)`}
+                  </button>
+                </div>
+              );
+            })()}
+
+            {stressResult && (
+              <div className="code stack full-width">
+                <div className="panel-head full-width wrap">
+                  <strong>
+                    Live Results: {stressResult.summary.targetServiceName}
+                  </strong>
+                  <StatusPill
+                    text={
+                      stressResult.incident
+                        ? "degraded"
+                        : stressResult.summary.overallErrorRatePct > 0
+                          ? "WARN"
+                          : "healthy"
+                    }
+                  />
+                </div>
+
+                <div className="info-grid">
+                  <div>
+                    <small>Real Requests</small>
+                    <b>
+                      {stressResult.summary.okRequests}/
+                      {stressResult.summary.totalRequests} OK
+                    </b>
+                  </div>
+                  <div>
+                    <small>95% Speed / Peak</small>
+                    <b>
+                      {stressResult.summary.overallP95LatencyMs}ms /{" "}
+                      {stressResult.summary.peakLatencyMs}ms
+                    </b>
+                  </div>
+                  <div>
+                    <small>Real Errors</small>
+                    <b>{stressResult.summary.overallErrorRatePct}%</b>
+                  </div>
+                  <div>
+                    <small>Peak Throughput</small>
+                    <b>{stressResult.summary.peakRps} req/s</b>
+                  </div>
+                </div>
+
+                <small className="mono muted">
+                  HTTP Codes:{" "}
+                  {Object.entries(stressResult.summary.statusBreakdown)
+                    .map(([k, v]) => `HTTP ${k}: ${v}`)
+                    .join(" · ")}{" "}
+                  · Waves:{" "}
+                  {stressResult.summary.waves
+                    .map((w) => `W${w.wave} ${w.p95LatencyMs}ms`)
+                    .join(" → ")}
+                </small>
+
+                <small className="muted">
+                  <strong>Grafana k6:</strong>{" "}
+                  {stressResult.summary.grafanaK6.reason}
+                  {stressResult.summary.grafanaK6.dashboardUrl && (
+                    <>
+                      {" "}
+                      <a
+                        href={stressResult.summary.grafanaK6.dashboardUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Open Grafana k6 Run ↗
+                      </a>
+                    </>
+                  )}
+                </small>
+
+                {stressResult.incident ? (
+                  <div className="stack approval-box">
+                    <div className="inline wrap">
+                      <StatusPill text="critical" />
+                      <strong>
+                        Real Incident Created:{" "}
+                        {stressResult.incident.incidentCode}
+                      </strong>
+                    </div>
+
+                    {stressResult.aiDiagnosis && (
+                      <div className="stack">
+                        <small>
+                          <strong>AI Plan ({stressResult.aiDiagnosis.model}):</strong>{" "}
+                          {stressResult.aiDiagnosis.rootCause}
+                        </small>
+                        <small>
+                          <strong>Safe Action:</strong>{" "}
+                          {getFriendlyActionName(
+                            stressResult.aiDiagnosis.recommendedAction,
+                          )}
+                          {stressResult.aiDiagnosis.adaptionScore !== null &&
+                            ` · Adaption Judge: ${stressResult.aiDiagnosis.adaptionVerdict} (${stressResult.aiDiagnosis.adaptionScore}/100)`}
+                        </small>
+                      </div>
+                    )}
+
+                    <div className="inline wrap">
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={stressFixing}
+                        onClick={async () => {
+                          setStressFixing(true);
+                          try {
+                            await handleAutoFixIncident(
+                              stressResult.incident!.incidentId,
+                            );
+                          } finally {
+                            setStressFixing(false);
+                          }
+                        }}
+                      >
+                        <Wand2 size={14} />
+                        {stressFixing
+                          ? "Applying Live Vercel Recovery…"
+                          : "Fix FixMyCampus Now & Verify"}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() =>
+                          openIncidentDetail(stressResult.incident!.incidentId)
+                        }
+                      >
+                        <Sparkles size={14} /> Open Full Incident Dossier
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="stack">
+                    <div className="notice">
+                      <span>
+                        <strong>Honest Result — No Fake Incident Created:</strong>{" "}
+                        {stressResult.summary.targetServiceName} stayed under
+                        your{" "}
+                        <strong>
+                          {stressResult.strictThresholdUsedMs}ms
+                        </strong>{" "}
+                        limit (real p95 was{" "}
+                        <strong>
+                          {stressResult.summary.overallP95LatencyMs}ms
+                        </strong>
+                        , {stressResult.summary.overallErrorRatePct}% errors).
+                      </span>
+                    </div>
+                    {!useStrictStressSlo && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={stressRunning}
+                        onClick={() => {
+                          setUseStrictStressSlo(true);
+                          const suggestedStrict = Math.max(
+                            200,
+                            Math.round(
+                              Math.max(
+                                350,
+                                stressResult.summary.overallP95LatencyMs * 0.75,
+                              ),
+                            ),
+                          );
+                          setStrictStressMs(suggestedStrict);
+                          void runRealStressTest({
+                            preset: "heavy",
+                            strictMs: suggestedStrict,
+                          });
+                        }}
+                      >
+                        <Flame size={13} /> Run Heavy 150-Req Test with Tighter SLO
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </Modal>
       )}
 
       {modal === "inject" && (
