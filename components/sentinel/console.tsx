@@ -128,6 +128,7 @@ export function SentinelConsole({
         const payload = (await res.json()) as DashboardPayload;
         setAuthenticated(true);
         setData(payload);
+        setAutoProbe(Boolean(payload.workspace.auto_probe_enabled));
         setLoading(false);
         setSelectedIncidentId((cur) => {
           if (cur && payload.incidents.some((i) => i.id === cur)) return cur;
@@ -168,6 +169,7 @@ export function SentinelConsole({
         if (!active) return;
         setAuthenticated(true);
         setData(payload);
+        setAutoProbe(Boolean(payload.workspace.auto_probe_enabled));
         setLoading(false);
         setSelectedIncidentId((cur) => {
           if (cur && payload.incidents.some((i) => i.id === cur)) return cur;
@@ -269,6 +271,24 @@ export function SentinelConsole({
     }, 30_000);
     return () => clearInterval(timer);
   }, [authenticated, autoProbe, runProbeAll]);
+
+  async function toggleAutoProbe() {
+    const next = !autoProbe;
+    setAutoProbe(next);
+    const res = await fetch("/api/workspace/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ autoProbeEnabled: next }),
+    });
+    if (res.ok) {
+      notify(
+        "info",
+        next
+          ? "Auto 30s live probing enabled and saved to your account."
+          : "Auto 30s live probing paused and saved.",
+      );
+    }
+  }
 
   async function runFaultInjection(e: React.FormEvent) {
     e.preventDefault();
@@ -496,7 +516,7 @@ export function SentinelConsole({
                   onProbeAll={() => void runProbeAll()}
                   probingAll={probingAll}
                   autoProbe={autoProbe}
-                  onToggleAutoProbe={() => setAutoProbe((v) => !v)}
+                  onToggleAutoProbe={() => void toggleAutoProbe()}
                 />
               </>
             )}

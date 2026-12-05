@@ -94,7 +94,7 @@ export async function getWorkspaceSession(
   const { data: workspace, error: wsError } = await supabase
     .from("workspaces")
     .select(
-      "id, slug, name, environment, cpu_warning_threshold, memory_warning_threshold, latency_warning_threshold_ms, error_rate_warning_threshold, auto_investigate",
+      "id, slug, name, environment, cpu_warning_threshold, memory_warning_threshold, latency_warning_threshold_ms, error_rate_warning_threshold, auto_investigate, auto_probe_enabled",
     )
     .eq("id", member.workspace_id)
     .single();

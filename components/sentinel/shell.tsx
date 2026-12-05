@@ -175,8 +175,8 @@ export function Sidebar({
               {healthLevel === "healthy"
                 ? "PostgreSQL + Gemini live"
                 : healthLevel === "critical"
-                  ? "Critical incident active"
-                  : "Service degradation detected"}
+                  ? "Unresolved critical incident"
+                  : "Open incident / SLO alert"}
             </small>
           </div>
 

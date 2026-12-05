@@ -62,6 +62,8 @@ export function ServicesView({
   const [loading, setLoading] = useState(false);
   const [probing, setProbing] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [webhookInput, setWebhookInput] = useState("");
+  const [savingWebhook, setSavingWebhook] = useState(false);
 
   async function loadDetail(id: string) {
     if (!id) {
@@ -72,7 +74,9 @@ export function ServicesView({
     try {
       const res = await fetch(`/api/services/${encodeURIComponent(id)}`);
       if (res.ok) {
-        setDetail((await res.json()) as ServiceDetailPayload);
+        const payload = (await res.json()) as ServiceDetailPayload;
+        setDetail(payload);
+        setWebhookInput(payload.service.recovery_webhook_url || "");
       } else {
         setDetail(null);
       }
@@ -89,7 +93,10 @@ export function ServicesView({
         const res = await fetch(`/api/services/${encodeURIComponent(activeId)}`);
         if (active && res.ok) {
           const payload = (await res.json()) as ServiceDetailPayload;
-          if (active) setDetail(payload);
+          if (active) {
+            setDetail(payload);
+            setWebhookInput(payload.service.recovery_webhook_url || "");
+          }
         }
       } finally {
         if (active) setLoading(false);
@@ -123,6 +130,35 @@ export function ServicesView({
       await onRefreshDashboard();
     } finally {
       setProbing(false);
+    }
+  }
+
+  async function saveWebhook() {
+    if (!detail) return;
+    setSavingWebhook(true);
+    try {
+      const res = await fetch(`/api/services/${detail.service.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          recoveryWebhookUrl: webhookInput.trim(),
+        }),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        onNotify("error", json.error || "Failed to save Recovery Webhook.");
+        return;
+      }
+      onNotify(
+        "success",
+        webhookInput.trim()
+          ? "Recovery Webhook saved for controlled remediation."
+          : "Recovery Webhook cleared.",
+      );
+      await loadDetail(detail.service.id);
+      await onRefreshDashboard();
+    } finally {
+      setSavingWebhook(false);
     }
   }
 
@@ -373,11 +409,26 @@ export function ServicesView({
               </h3>
               <div className="stack full-width">
                 <div className="code">
-                  <small className="muted">Recovery Webhook URL:</small>
-                  <br />
-                  <span className="mono">
-                    {detail.service.recovery_webhook_url || "Not configured (controlled local state only)"}
-                  </span>
+                  <small className="muted">
+                    Optional Recovery Webhook / Vercel Deploy Hook (HTTPS):
+                  </small>
+                  <div className="inline" style={{ marginTop: 6 }}>
+                    <input
+                      type="url"
+                      style={{ flex: 1, minWidth: 200 }}
+                      placeholder="https://api.vercel.com/v1/integrations/deploy/..."
+                      value={webhookInput}
+                      onChange={(e) => setWebhookInput(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={savingWebhook}
+                      onClick={() => void saveWebhook()}
+                    >
+                      {savingWebhook ? "Saving…" : "Save Hook"}
+                    </button>
+                  </div>
                 </div>
 
                 {detail.dependencies.length > 0 && (

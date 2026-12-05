@@ -76,6 +76,7 @@ export interface WorkspaceConfig {
   latency_warning_threshold_ms: number;
   error_rate_warning_threshold: number;
   auto_investigate: boolean;
+  auto_probe_enabled?: boolean;
 }
 
 export interface MonitoredService {

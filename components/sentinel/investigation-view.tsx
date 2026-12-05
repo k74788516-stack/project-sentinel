@@ -194,8 +194,10 @@ export function InvestigationView({
                 <div>
                   <small>Observed CPU / Mem</small>
                   <b>
-                    {Math.round(bundle.service.cpu_pct)}% /{" "}
-                    {Math.round(bundle.service.memory_pct)}%
+                    {bundle.service.telemetry_mode === "external_probe" &&
+                    !bundle.service.metadata?.runtime_telemetry
+                      ? "Agent N/A"
+                      : `${Math.round(bundle.service.cpu_pct)}% / ${Math.round(bundle.service.memory_pct)}%`}
                   </b>
                 </div>
                 <div>
