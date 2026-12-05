@@ -40,6 +40,7 @@ export interface DashboardPayload {
     error_rate_warning_threshold: number;
     auto_investigate: boolean;
     auto_probe_enabled?: boolean;
+    autonomous_self_heal?: boolean;
   };
   operator: {
     id: string;
@@ -143,6 +144,9 @@ export function OverviewView({
   liveStream,
   onToggleLiveStream,
   onAutoFixIncident,
+  autonomousSelfHeal,
+  onToggleAutonomousSelfHeal,
+  nowMs,
 }: {
   data: DashboardPayload;
   rangeHours: number;
@@ -158,6 +162,9 @@ export function OverviewView({
   liveStream: boolean;
   onToggleLiveStream: () => void;
   onAutoFixIncident: (incidentId: string) => Promise<boolean>;
+  autonomousSelfHeal: boolean;
+  onToggleAutonomousSelfHeal: () => void;
+  nowMs: number;
 }) {
   const [tab, setTab] = useState(0);
   const [fixingId, setFixingId] = useState("");
@@ -499,19 +506,32 @@ export function OverviewView({
 
       {/* Active Incidents Table */}
       <section className="panel incident-panel">
-        <div className="panel-head">
+        <div className="panel-head wrap">
           <div className="panel-name">
             <ShieldAlert />
             <h2>Active &amp; Recent Incidents</h2>
             <span className="count">{data.incidents.length}</span>
           </div>
-          <button
-            type="button"
-            className="text-btn"
-            onClick={() => onNavigate("Incidents")}
-          >
-            All incidents <ArrowUpRight size={14} />
-          </button>
+          <div className="inline">
+            <button
+              type="button"
+              className={`text-btn ${autonomousSelfHeal ? "green" : ""}`}
+              onClick={onToggleAutonomousSelfHeal}
+              title="Automatically investigate, approve, execute, and verify if no manual action occurs within 30s"
+            >
+              <i
+                className={`status-dot ${autonomousSelfHeal ? "green pulse-dot" : "amber"}`}
+              />
+              {autonomousSelfHeal ? "Auto-Heal 30s ON" : "Auto-Heal 30s OFF"}
+            </button>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => onNavigate("Incidents")}
+            >
+              All incidents <ArrowUpRight size={14} />
+            </button>
+          </div>
         </div>
         <div className="table-scroll">
           <table>
@@ -548,23 +568,43 @@ export function OverviewView({
                     <td className="mono">{formatUtcTime(inc.detected_at)}</td>
                     <td onClick={(e) => e.stopPropagation()}>
                       {inc.status !== "RESOLVED" ? (
-                        <button
-                          type="button"
-                          className="primary"
-                          style={{ padding: "4px 9px", fontSize: 11 }}
-                          disabled={fixingId === inc.id}
-                          onClick={async () => {
-                            setFixingId(inc.id);
-                            try {
-                              await onAutoFixIncident(inc.id);
-                            } finally {
-                              setFixingId("");
-                            }
-                          }}
-                        >
-                          <Wand2 size={12} />
-                          {fixingId === inc.id ? "Fixing…" : "Auto-Fix"}
-                        </button>
+                        <div className="inline">
+                          <button
+                            type="button"
+                            className="primary"
+                            style={{ padding: "4px 9px", fontSize: 11 }}
+                            disabled={fixingId === inc.id}
+                            onClick={async () => {
+                              setFixingId(inc.id);
+                              try {
+                                await onAutoFixIncident(inc.id);
+                              } finally {
+                                setFixingId("");
+                              }
+                            }}
+                          >
+                            <Wand2 size={12} />
+                            {fixingId === inc.id ? "Fixing…" : "Auto-Fix"}
+                          </button>
+                          {autonomousSelfHeal &&
+                            ["DETECTED", "INVESTIGATING", "AWAITING_APPROVAL"].includes(
+                              inc.status,
+                            ) && (
+                              <small className="mono purple">
+                                {(() => {
+                                  const rem = Math.max(
+                                    0,
+                                    30 -
+                                      Math.floor(
+                                        (nowMs - new Date(inc.detected_at).getTime()) /
+                                          1000,
+                                      ),
+                                  );
+                                  return rem > 0 ? `Auto ${rem}s` : "Auto-healing…";
+                                })()}
+                              </small>
+                            )}
+                        </div>
                       ) : (
                         <span className="mono green">Resolved</span>
                       )}

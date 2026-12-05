@@ -328,6 +328,9 @@ export function SettingsView({
   const [errPct, setErrPct] = useState(
     Number(data.workspace.error_rate_warning_threshold),
   );
+  const [autonomousSelfHeal, setAutonomousSelfHeal] = useState(
+    data.workspace.autonomous_self_heal !== false,
+  );
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [clearingSamples, setClearingSamples] = useState(false);
@@ -343,6 +346,7 @@ export function SettingsView({
   const [newKeyLabel, setNewKeyLabel] = useState("MyCampusFix Production Key");
   const [revealedKey, setRevealedKey] = useState("");
   const [copiedKey, setCopiedKey] = useState(false);
+  const [copiedKeyName, setCopiedKeyName] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -442,6 +446,7 @@ export function SettingsView({
           memoryWarningThreshold: Number(memPct),
           latencyWarningThresholdMs: Number(latMs),
           errorRateWarningThreshold: Number(errPct),
+          autonomousSelfHeal,
         }),
       });
       const json = (await res.json()) as { error?: string };
@@ -565,6 +570,17 @@ export function SettingsView({
                 />
               </label>
             </div>
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={autonomousSelfHeal}
+                onChange={(e) => setAutonomousSelfHeal(e.target.checked)}
+              />
+              <span>
+                Enable 30-second Autonomous Self-Heal Policy (automatically investigates,
+                executes allowlisted fix, and verifies if no manual action within 30s)
+              </span>
+            </label>
             <div className="inline">
               <button type="submit" className="primary" disabled={saving}>
                 <CheckCircle2 size={14} />
@@ -634,11 +650,37 @@ export function SettingsView({
             </div>
 
             {revealedKey && (
-              <div className="code full-width">
+              <div className="code full-width stack">
                 <div className="panel-head full-width">
                   <strong className="purple">
                     New API Key (save now — never displayed again):
                   </strong>
+                </div>
+                <div className="row-between full-width">
+                  <span>
+                    <small className="muted">Key Name (Vercel Env Variable): </small>
+                    <strong className="mono">SENTINEL_INGEST_KEY</strong>
+                  </span>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => {
+                      void navigator.clipboard.writeText("SENTINEL_INGEST_KEY");
+                      setCopiedKeyName(true);
+                      setTimeout(() => setCopiedKeyName(false), 2000);
+                    }}
+                  >
+                    {copiedKeyName ? <Check size={13} /> : <Copy size={13} />}
+                    {copiedKeyName ? "Copied Name" : "Copy Key Name"}
+                  </button>
+                </div>
+                <div className="row-between full-width">
+                  <span style={{ minWidth: 0, flex: 1 }}>
+                    <small className="muted">Key Value: </small>
+                    <span className="mono" style={{ wordBreak: "break-all" }}>
+                      {revealedKey}
+                    </span>
+                  </span>
                   <button
                     type="button"
                     className="secondary"
@@ -649,12 +691,9 @@ export function SettingsView({
                     }}
                   >
                     {copiedKey ? <Check size={13} /> : <Copy size={13} />}
-                    {copiedKey ? "Copied" : "Copy"}
+                    {copiedKey ? "Copied Value" : "Copy Value"}
                   </button>
                 </div>
-                <p className="mono" style={{ wordBreak: "break-all" }}>
-                  {revealedKey}
-                </p>
               </div>
             )}
 

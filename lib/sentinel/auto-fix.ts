@@ -47,8 +47,16 @@ export async function runAutoFixWorkflow(params: {
   };
   incidentIdOrCode: string;
   appOrigin: string;
+  authorizationComment?: string;
 }): Promise<AutoFixResult | null> {
-  const { supabase, workspace, member, incidentIdOrCode, appOrigin } = params;
+  const {
+    supabase,
+    workspace,
+    member,
+    incidentIdOrCode,
+    appOrigin,
+    authorizationComment = "Authorized via 1-Click Autonomous Fix",
+  } = params;
 
   let bundle = await loadIncidentBundle(supabase, workspace.id, incidentIdOrCode);
   if (!bundle) return null;
@@ -179,7 +187,7 @@ export async function runAutoFixWorkflow(params: {
       operator_user_id: member.user_id,
       operator_name: member.display_name,
       operator_email: member.email,
-      comment: "Authorized via 1-Click Autonomous Fix",
+      comment: authorizationComment,
       decided_at: nowIso,
     });
 
@@ -195,8 +203,8 @@ export async function runAutoFixWorkflow(params: {
       actor_id: member.user_id,
       actor_name: member.display_name,
       event_type: "REMEDIATION_APPROVED",
-      summary: `${member.display_name} authorized "${actionId}" via 1-Click Auto-Fix.`,
-      details: { action_id: actionId, mode: "auto_fix" },
+      summary: `${member.display_name} authorized "${actionId}" (${authorizationComment}).`,
+      details: { action_id: actionId, mode: "auto_fix", reason: authorizationComment },
     });
   }
 

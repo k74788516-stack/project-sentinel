@@ -77,6 +77,7 @@ export interface WorkspaceConfig {
   error_rate_warning_threshold: number;
   auto_investigate: boolean;
   auto_probe_enabled?: boolean;
+  autonomous_self_heal?: boolean;
 }
 
 export interface MonitoredService {

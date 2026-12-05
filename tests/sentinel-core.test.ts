@@ -26,6 +26,7 @@ import {
   generateWorkspaceIngestKey,
   hashIngestKey,
 } from "@/lib/sentinel/api-keys";
+import { filterEligibleEscalationIncidents } from "@/app/api/incidents/auto-escalate/route";
 
 const THRESHOLDS: AnomalyThresholds = {
   cpuWarningPct: 80,
@@ -304,5 +305,20 @@ describe("Evaluation Suite & Security Redaction", () => {
     const k = generateWorkspaceIngestKey();
     expect(k.rawKey.startsWith("snt_live_")).toBe(true);
     expect(k.keyHash).toBe(hashIngestKey(k.rawKey));
+  });
+
+  it("enforces 30s delay and human-rejection veto in autonomous escalation filter", () => {
+    const now = Date.UTC(2026, 11, 5, 12, 0, 35);
+    const eligible = filterEligibleEscalationIncidents({
+      nowMs: now,
+      rejectedIncidentIds: new Set(["inc-rejected"]),
+      incidents: [
+        { id: "inc-fresh", status: "DETECTED", detected_at: new Date(now - 12_000).toISOString() },
+        { id: "inc-rejected", status: "DETECTED", detected_at: new Date(now - 45_000).toISOString() },
+        { id: "inc-resolved", status: "RESOLVED", detected_at: new Date(now - 60_000).toISOString() },
+        { id: "inc-ready", status: "AWAITING_APPROVAL", detected_at: new Date(now - 31_000).toISOString() },
+      ],
+    });
+    expect(eligible.map((i) => i.id)).toEqual(["inc-ready"]);
   });
 });

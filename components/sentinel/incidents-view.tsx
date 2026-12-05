@@ -36,6 +36,9 @@ export function IncidentsView({
   onRefreshDashboard,
   onNotify,
   onAutoFixIncident,
+  autonomousSelfHeal,
+  onToggleAutonomousSelfHeal,
+  nowMs,
 }: {
   incidents: IncidentRecord[];
   selectedIncidentId: string;
@@ -46,6 +49,9 @@ export function IncidentsView({
   onRefreshDashboard: () => Promise<void>;
   onNotify: (kind: "success" | "error" | "info", message: string) => void;
   onAutoFixIncident: (incidentId: string) => Promise<boolean>;
+  autonomousSelfHeal: boolean;
+  onToggleAutonomousSelfHeal: () => void;
+  nowMs: number;
 }) {
   const [severityFilter, setSeverityFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -550,6 +556,17 @@ export function IncidentsView({
         </div>
 
         <div className="inline">
+          <button
+            type="button"
+            className="secondary"
+            onClick={onToggleAutonomousSelfHeal}
+            title="Automatically remediate & verify open incidents after 30s if no operator acts"
+          >
+            <i
+              className={`status-dot ${autonomousSelfHeal ? "green pulse-dot" : "amber"}`}
+            />
+            {autonomousSelfHeal ? "Auto-Heal 30s ON" : "Auto-Heal 30s OFF"}
+          </button>
           {openFiltered.length > 0 && (
             <button
               type="button"
@@ -642,16 +659,36 @@ export function IncidentsView({
                 <td className="mono">{formatUtcTime(inc.detected_at)}</td>
                 <td onClick={(e) => e.stopPropagation()}>
                   {inc.status !== "RESOLVED" ? (
-                    <button
-                      type="button"
-                      className="primary"
-                      style={{ padding: "4px 9px", fontSize: 11 }}
-                      disabled={fixingId === inc.id || fixingAll}
-                      onClick={() => void runSingleAutoFix(inc.id)}
-                    >
-                      <Wand2 size={12} />
-                      {fixingId === inc.id ? "Fixing…" : "Auto-Fix"}
-                    </button>
+                    <div className="inline">
+                      <button
+                        type="button"
+                        className="primary"
+                        style={{ padding: "4px 9px", fontSize: 11 }}
+                        disabled={fixingId === inc.id || fixingAll}
+                        onClick={() => void runSingleAutoFix(inc.id)}
+                      >
+                        <Wand2 size={12} />
+                        {fixingId === inc.id ? "Fixing…" : "Auto-Fix"}
+                      </button>
+                      {autonomousSelfHeal &&
+                        ["DETECTED", "INVESTIGATING", "AWAITING_APPROVAL"].includes(
+                          inc.status,
+                        ) && (
+                          <small className="mono purple">
+                            {(() => {
+                              const rem = Math.max(
+                                0,
+                                30 -
+                                  Math.floor(
+                                    (nowMs - new Date(inc.detected_at).getTime()) /
+                                      1000,
+                                  ),
+                              );
+                              return rem > 0 ? `Auto ${rem}s` : "Auto-healing…";
+                            })()}
+                          </small>
+                        )}
+                    </div>
                   ) : (
                     <span className="mono green">Resolved</span>
                   )}

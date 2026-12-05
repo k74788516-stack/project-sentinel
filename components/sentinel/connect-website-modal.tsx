@@ -204,24 +204,43 @@ await fetch("${origin}/api/telemetry/metrics", {
           </div>
 
           {result.generatedIngestKey && (
-            <div className="code full-width">
+            <div className="code full-width stack">
               <div className="panel-head full-width">
                 <div className="inline">
                   <KeyRound size={14} className="purple" />
                   <strong>Workspace Ingest API Key (shown once — save now)</strong>
                 </div>
+              </div>
+              <div className="row-between full-width">
+                <span>
+                  <small className="muted">Key Name (Env Variable): </small>
+                  <strong className="mono">SENTINEL_INGEST_KEY</strong>
+                </span>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => copyText("keyName", "SENTINEL_INGEST_KEY")}
+                >
+                  {copied === "keyName" ? <Check size={13} /> : <Copy size={13} />}
+                  {copied === "keyName" ? "Copied Name" : "Copy Name"}
+                </button>
+              </div>
+              <div className="row-between full-width">
+                <span style={{ minWidth: 0, flex: 1 }}>
+                  <small className="muted">Key Value: </small>
+                  <span className="mono" style={{ wordBreak: "break-all" }}>
+                    {result.generatedIngestKey}
+                  </span>
+                </span>
                 <button
                   type="button"
                   className="secondary"
                   onClick={() => copyText("key", result.generatedIngestKey!)}
                 >
                   {copied === "key" ? <Check size={13} /> : <Copy size={13} />}
-                  {copied === "key" ? "Copied" : "Copy Key"}
+                  {copied === "key" ? "Copied Value" : "Copy Value"}
                 </button>
               </div>
-              <p className="mono" style={{ wordBreak: "break-all" }}>
-                {result.generatedIngestKey}
-              </p>
             </div>
           )}
 

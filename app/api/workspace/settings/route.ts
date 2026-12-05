@@ -12,6 +12,7 @@ const SettingsPatchSchema = z.object({
   errorRateWarningThreshold: z.number().min(0.1).max(50).optional(),
   autoInvestigate: z.boolean().optional(),
   autoProbeEnabled: z.boolean().optional(),
+  autonomousSelfHeal: z.boolean().optional(),
 });
 
 export async function PATCH(req: NextRequest) {
@@ -63,6 +64,8 @@ export async function PATCH(req: NextRequest) {
     wsPatch.auto_investigate = d.autoInvestigate;
   if (d.autoProbeEnabled !== undefined)
     wsPatch.auto_probe_enabled = d.autoProbeEnabled;
+  if (d.autonomousSelfHeal !== undefined)
+    wsPatch.autonomous_self_heal = d.autonomousSelfHeal;
 
   if (Object.keys(wsPatch).length > 0) {
     const { error } = await supabase

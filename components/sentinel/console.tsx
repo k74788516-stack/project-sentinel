@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   ArrowUpRight,
@@ -90,6 +90,9 @@ export function SentinelConsole({
   const [probingAll, setProbingAll] = useState(false);
   const [autoProbe, setAutoProbe] = useState(false);
   const [liveStream, setLiveStream] = useState(false);
+  const [autonomousSelfHeal, setAutonomousSelfHeal] = useState(true);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const escalatingRef = useRef(false);
 
   // Fault injection console state
   const [scenarioId, setScenarioId] = useState<FaultScenarioId>("high_cpu");
@@ -130,6 +133,7 @@ export function SentinelConsole({
         setAuthenticated(true);
         setData(payload);
         setAutoProbe(Boolean(payload.workspace.auto_probe_enabled));
+        setAutonomousSelfHeal(payload.workspace.autonomous_self_heal !== false);
         setLoading(false);
         setSelectedIncidentId((cur) => {
           if (cur && payload.incidents.some((i) => i.id === cur)) return cur;
@@ -171,6 +175,7 @@ export function SentinelConsole({
         setAuthenticated(true);
         setData(payload);
         setAutoProbe(Boolean(payload.workspace.auto_probe_enabled));
+        setAutonomousSelfHeal(payload.workspace.autonomous_self_heal !== false);
         setLoading(false);
         setSelectedIncidentId((cur) => {
           if (cur && payload.incidents.some((i) => i.id === cur)) return cur;
@@ -315,6 +320,74 @@ export function SentinelConsole({
       );
     }
   }
+
+  async function toggleAutonomousSelfHeal() {
+    const next = !autonomousSelfHeal;
+    setAutonomousSelfHeal(next);
+    const res = await fetch("/api/workspace/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ autonomousSelfHeal: next }),
+    });
+    if (res.ok) {
+      notify(
+        "info",
+        next
+          ? "30-second Autonomous Self-Heal policy enabled and saved."
+          : "Autonomous 30s escalation paused — manual approval required.",
+      );
+    }
+  }
+
+  useEffect(() => {
+    if (!authenticated || !autonomousSelfHeal || !data) return;
+    const openIncidents = data.incidents.filter((i) =>
+      ["DETECTED", "INVESTIGATING", "AWAITING_APPROVAL"].includes(i.status),
+    );
+    if (openIncidents.length === 0) return;
+
+    const timer = setInterval(async () => {
+      const current = Date.now();
+      setNowMs(current);
+
+      const hasAged30s = openIncidents.some(
+        (i) => current - new Date(i.detected_at).getTime() >= 30_000,
+      );
+      if (hasAged30s && !escalatingRef.current) {
+        escalatingRef.current = true;
+        try {
+          const res = await fetch("/api/incidents/auto-escalate", {
+            method: "POST",
+          });
+          if (res.ok) {
+            const json = (await res.json()) as {
+              processed: number;
+              results: Array<{
+                incidentCode: string;
+                actionId: string;
+                passed: boolean;
+                mttrSeconds?: number;
+              }>;
+            };
+            if (json.processed > 0) {
+              const resolved = json.results.filter((r) => r.passed);
+              if (resolved.length > 0) {
+                notify(
+                  "success",
+                  `Autonomous 30s Self-Heal resolved ${resolved.map((r) => `${r.incidentCode} (${r.actionId})`).join(", ")}.`,
+                );
+              }
+              await refreshDashboard();
+            }
+          }
+        } finally {
+          escalatingRef.current = false;
+        }
+      }
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [authenticated, autonomousSelfHeal, data, notify, refreshDashboard]);
 
   const handleAutoFixIncident = useCallback(
     async (incidentId: string): Promise<boolean> => {
@@ -588,6 +661,9 @@ export function SentinelConsole({
                   liveStream={liveStream}
                   onToggleLiveStream={toggleLiveStream}
                   onAutoFixIncident={handleAutoFixIncident}
+                  autonomousSelfHeal={autonomousSelfHeal}
+                  onToggleAutonomousSelfHeal={() => void toggleAutonomousSelfHeal()}
+                  nowMs={nowMs}
                 />
               </>
             )}
@@ -617,6 +693,9 @@ export function SentinelConsole({
                 onRefreshDashboard={() => refreshDashboard()}
                 onNotify={notify}
                 onAutoFixIncident={handleAutoFixIncident}
+                autonomousSelfHeal={autonomousSelfHeal}
+                onToggleAutonomousSelfHeal={() => void toggleAutonomousSelfHeal()}
+                nowMs={nowMs}
               />
             )}
 
