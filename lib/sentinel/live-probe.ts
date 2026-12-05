@@ -64,29 +64,37 @@ export async function probeAndIngestService(params: {
     errorMessage = "Unsupported endpoint protocol";
   }
 
-  const isExternalOnly =
-    service.telemetry_mode === "external_probe" &&
-    !service.metadata?.runtime_telemetry;
+  // Re-fetch service after the HTTP probe in case the probed backend pushed runtime metrics during the request
+  const { data: latestServiceRow } = await supabase
+    .from("monitored_services")
+    .select("*")
+    .eq("id", service.id)
+    .maybeSingle();
+  const currentService = (latestServiceRow as MonitoredService | null) ?? service;
 
-  const persistentFault = Boolean(service.metadata?.persistent_fault);
+  const isExternalOnly =
+    currentService.telemetry_mode === "external_probe" &&
+    !currentService.metadata?.runtime_telemetry;
+
+  const persistentFault = Boolean(currentService.metadata?.persistent_fault);
   const effectiveLatency = persistentFault
-    ? Number(service.latency_ms)
+    ? Number(currentService.latency_ms)
     : Number(measuredLatencyMs.toFixed(1));
 
   // If probe-only external service, never fabricate CPU/memory numbers; keep 0 unless agent pushed real runtime metrics
-  const effectiveCpu = isExternalOnly ? 0 : Number(service.cpu_pct);
-  const effectiveMem = isExternalOnly ? 0 : Number(service.memory_pct);
-  const effectiveRps = isExternalOnly ? 0 : Number(service.throughput_rps);
+  const effectiveCpu = isExternalOnly ? 0 : Number(currentService.cpu_pct);
+  const effectiveMem = isExternalOnly ? 0 : Number(currentService.memory_pct);
+  const effectiveRps = isExternalOnly ? 0 : Number(currentService.throughput_rps);
   const effectiveErr = probeOk
     ? isExternalOnly
       ? 0
-      : Number(service.error_rate_pct)
+      : Number(currentService.error_rate_pct)
     : 100;
 
   await ingestServiceTelemetry({
     supabase,
     workspace,
-    service,
+    service: currentService,
     samples: [
       {
         latency_ms: effectiveLatency,
