@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   AlertTriangle,
   BookOpen,
+  CheckCircle2,
 } from "lucide-react";
 import { StatusPill, formatUtcTime, type SentinelPage } from "./ui-helpers";
 import type { IncidentBundle } from "@/lib/sentinel/incident-loader";
@@ -129,6 +130,8 @@ export function InvestigationView({
 
   const inc = bundle?.incident;
   const report = inc?.ai_raw_report;
+  const latestRun = bundle?.remediationRuns[0] ?? null;
+  const isResolved = inc?.status === "RESOLVED";
 
   return (
     <div className="stack">
@@ -150,31 +153,192 @@ export function InvestigationView({
           </label>
 
           <div className="inline">
+            {!isResolved && (
+              <button
+                type="button"
+                className="primary"
+                disabled={running || !selectedIncidentId}
+                onClick={runGeminiRca}
+              >
+                <Sparkles size={14} />
+                {running
+                  ? "Analyzing telemetry with Gemini…"
+                  : inc?.ai_status === "pending"
+                    ? "Run AI Root-Cause Investigation"
+                    : "Re-run Gemini Investigation"}
+              </button>
+            )}
             <button
               type="button"
-              className="primary"
-              disabled={running || !selectedIncidentId}
-              onClick={runGeminiRca}
+              className={isResolved ? "primary" : "secondary"}
+              onClick={() =>
+                onNavigate(isResolved ? "Knowledge Base" : "Recovery Center")
+              }
             >
-              <Sparkles size={14} />
-              {running
-                ? "Analyzing telemetry with Gemini…"
-                : inc?.ai_status === "pending"
-                  ? "Run AI Root-Cause Investigation"
-                  : "Re-run Gemini Investigation"}
-            </button>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => onNavigate("Recovery Center")}
-            >
-              Review Remediation Plan <ArrowRight size={14} />
+              {isResolved ? "View Knowledge Base" : "Review Remediation Plan"}{" "}
+              <ArrowRight size={14} />
             </button>
           </div>
         </div>
       </section>
 
-      {bundle && inc && (
+      {bundle && inc && isResolved && (
+        <>
+          <section className="panel content-card">
+            <div className="panel-head full-width wrap">
+              <div className="inline">
+                <CheckCircle2 size={18} className="green" />
+                <StatusPill text="RESOLVED" />
+                <span className="mono muted">
+                  {inc.incident_code} · {bundle.service.name}
+                </span>
+                {inc.mttr_seconds && (
+                  <span className="mono green">MTTR: {inc.mttr_seconds}s</span>
+                )}
+              </div>
+              <span className="mono muted">
+                {inc.ai_model || "gemini"} ·{" "}
+                {inc.ai_confidence !== null
+                  ? `${Math.round(inc.ai_confidence * 100)}% confidence`
+                  : "verified"}
+              </span>
+            </div>
+
+            <h2>Recovery Verification Summary</h2>
+            <p>
+              <strong>Root Cause:</strong>{" "}
+              {inc.ai_root_cause || inc.summary}
+            </p>
+            <p>
+              <strong>Verification Outcome:</strong>{" "}
+              {inc.resolution_summary ||
+                latestRun?.verification_summary ||
+                "Service returned to healthy baseline across consecutive health checks."}
+            </p>
+
+            <div className="info-grid">
+              <div>
+                <small>Action Executed</small>
+                <b className="mono">
+                  {latestRun?.action_id || "Controlled remediation"}
+                </b>
+              </div>
+              <div>
+                <small>Before -&gt; After Latency</small>
+                <b className="mono">
+                  {latestRun?.before_metrics
+                    ? `${latestRun.before_metrics.latency_ms}ms -> ${latestRun.after_metrics?.latency_ms ?? Math.round(bundle.service.latency_ms)}ms`
+                    : `${Math.round(bundle.service.latency_ms)}ms`}
+                </b>
+              </div>
+              <div>
+                <small>Before -&gt; After Error Rate</small>
+                <b className="mono">
+                  {latestRun?.before_metrics
+                    ? `${latestRun.before_metrics.error_rate_pct}% -> ${latestRun.after_metrics?.error_rate_pct ?? bundle.service.error_rate_pct}%`
+                    : `${bundle.service.error_rate_pct}%`}
+                </b>
+              </div>
+              <div>
+                <small>3-Sample Verification</small>
+                <b className="green">
+                  {latestRun?.verification_checks?.length
+                    ? `${latestRun.verification_checks.filter((c) => c.healthy).length}/${latestRun.verification_checks.length} Probes Passed`
+                    : "Verified Healthy"}
+                </b>
+              </div>
+            </div>
+
+            {latestRun?.verification_checks?.length ? (
+              <div className="table-scroll full-width">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Verification Probe</th>
+                      <th>Status</th>
+                      <th>Latency</th>
+                      <th>Error Rate</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {latestRun.verification_checks.map((c) => (
+                      <tr key={c.sample}>
+                        <td className="mono">Sample #{c.sample}</td>
+                        <td>
+                          <StatusPill text={c.healthy ? "passed" : "failed"} />
+                        </td>
+                        <td className="mono">{c.latency_ms}ms</td>
+                        <td className="mono">{c.error_rate_pct}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+
+            <details>
+              <summary>
+                Technical Appendix: Evidence ({bundle.evidence.length}) &amp;
+                Logs ({bundle.logs.length})
+              </summary>
+              <div className="stack full-width" style={{ marginTop: 10 }}>
+                {bundle.evidence.slice(0, 6).map((ev) => (
+                  <div className="code" key={ev.id}>
+                    <StatusPill text={ev.evidence_type} />{" "}
+                    <strong>{ev.title}</strong> — {ev.summary}
+                  </div>
+                ))}
+                {bundle.logs.slice(0, 5).map((l) => (
+                  <div className="code" key={l.id}>
+                    <small className="mono">{formatUtcTime(l.logged_at)}</small>{" "}
+                    [{l.level}] {l.message}
+                  </div>
+                ))}
+              </div>
+            </details>
+          </section>
+
+          <section className="panel content-card">
+            <div className="eyebrow">
+              <Sparkles size={12} /> GEMINI POSTMORTEM COPILOT
+            </div>
+            <p>Ask follow-up questions about how {inc.incident_code} was resolved.</p>
+            <div className="chat-history">
+              {turns.map((t) => (
+                <div key={t.id}>
+                  <b>{t.question}</b>
+                  <p>{t.answer}</p>
+                </div>
+              ))}
+            </div>
+            <form
+              className="composer"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void askCopilot(question);
+              }}
+            >
+              <input
+                aria-label="Ask SRE Copilot"
+                placeholder={`Ask Gemini about ${inc.incident_code} resolution…`}
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                maxLength={600}
+              />
+              <button
+                type="submit"
+                className="primary"
+                disabled={asking || !question.trim()}
+              >
+                <Send size={15} />
+                {asking ? "Thinking…" : "Ask"}
+              </button>
+            </form>
+          </section>
+        </>
+      )}
+
+      {bundle && inc && !isResolved && (
         <>
           {/* Clear separation: Raw Verified Evidence vs AI Interpretation */}
           <div className="two-col">
