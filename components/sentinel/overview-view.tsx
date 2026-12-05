@@ -17,6 +17,7 @@ import {
   History,
   Globe,
   RefreshCw,
+  Wand2,
 } from "lucide-react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts";
 import { ChartContainer, ChartTooltipContent } from "@/components/ui/chart";
@@ -141,6 +142,7 @@ export function OverviewView({
   onToggleAutoProbe,
   liveStream,
   onToggleLiveStream,
+  onAutoFixIncident,
 }: {
   data: DashboardPayload;
   rangeHours: number;
@@ -155,8 +157,10 @@ export function OverviewView({
   onToggleAutoProbe: () => void;
   liveStream: boolean;
   onToggleLiveStream: () => void;
+  onAutoFixIncident: (incidentId: string) => Promise<boolean>;
 }) {
   const [tab, setTab] = useState(0);
+  const [fixingId, setFixingId] = useState("");
   const chartId = useId().replace(/:/g, "");
 
   const metricTabs = [
@@ -519,6 +523,7 @@ export function OverviewView({
                 <th>Lifecycle Status</th>
                 <th>AI Analysis</th>
                 <th>Detected</th>
+                <th>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -541,6 +546,29 @@ export function OverviewView({
                       <StatusPill text={inc.ai_status} />
                     </td>
                     <td className="mono">{formatUtcTime(inc.detected_at)}</td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      {inc.status !== "RESOLVED" ? (
+                        <button
+                          type="button"
+                          className="primary"
+                          style={{ padding: "4px 9px", fontSize: 11 }}
+                          disabled={fixingId === inc.id}
+                          onClick={async () => {
+                            setFixingId(inc.id);
+                            try {
+                              await onAutoFixIncident(inc.id);
+                            } finally {
+                              setFixingId("");
+                            }
+                          }}
+                        >
+                          <Wand2 size={12} />
+                          {fixingId === inc.id ? "Fixing…" : "Auto-Fix"}
+                        </button>
+                      ) : (
+                        <span className="mono green">Resolved</span>
+                      )}
+                    </td>
                   </tr>
                 ))}
             </tbody>

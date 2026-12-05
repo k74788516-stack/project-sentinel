@@ -13,6 +13,7 @@ import {
   History,
   Database,
   Network,
+  Wand2,
 } from "lucide-react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts";
 import { ChartContainer, ChartTooltipContent } from "@/components/ui/chart";
@@ -34,6 +35,7 @@ export function IncidentsView({
   onNavigate,
   onRefreshDashboard,
   onNotify,
+  onAutoFixIncident,
 }: {
   incidents: IncidentRecord[];
   selectedIncidentId: string;
@@ -43,6 +45,7 @@ export function IncidentsView({
   onNavigate: (p: SentinelPage) => void;
   onRefreshDashboard: () => Promise<void>;
   onNotify: (kind: "success" | "error" | "info", message: string) => void;
+  onAutoFixIncident: (incidentId: string) => Promise<boolean>;
 }) {
   const [severityFilter, setSeverityFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -50,6 +53,8 @@ export function IncidentsView({
   const [bundle, setBundle] = useState<IncidentBundle | null>(null);
   const [loading, setLoading] = useState(false);
   const [investigating, setInvestigating] = useState(false);
+  const [fixingId, setFixingId] = useState("");
+  const [fixingAll, setFixingAll] = useState(false);
 
   useEffect(() => {
     if (!detailOpen || !selectedIncidentId) return;
@@ -99,6 +104,39 @@ export function IncidentsView({
     }
   }
 
+  async function runSingleAutoFix(id: string) {
+    setFixingId(id);
+    try {
+      await onAutoFixIncident(id);
+      if (detailOpen && selectedIncidentId === id) {
+        const res = await fetch(`/api/incidents/${encodeURIComponent(id)}`);
+        if (res.ok) setBundle((await res.json()) as IncidentBundle);
+      }
+    } finally {
+      setFixingId("");
+    }
+  }
+
+  async function runAutoFixAll(openRows: IncidentRecord[]) {
+    if (!openRows.length) return;
+    setFixingAll(true);
+    let resolvedCount = 0;
+    try {
+      for (const inc of openRows) {
+        setFixingId(inc.id);
+        const ok = await onAutoFixIncident(inc.id);
+        if (ok) resolvedCount += 1;
+      }
+      onNotify(
+        resolvedCount === openRows.length ? "success" : "info",
+        `Autonomous Fix All finished: ${resolvedCount}/${openRows.length} incident(s) resolved.`,
+      );
+    } finally {
+      setFixingId("");
+      setFixingAll(false);
+    }
+  }
+
   if (detailOpen && selectedIncidentId) {
     if (loading && !bundle) {
       return (
@@ -137,6 +175,19 @@ export function IncidentsView({
               <ArrowLeft size={14} /> Back to Incident Queue
             </button>
             <div className="inline">
+              {inc.status !== "RESOLVED" && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={fixingId === inc.id}
+                  onClick={() => void runSingleAutoFix(inc.id)}
+                >
+                  <Wand2 size={14} />
+                  {fixingId === inc.id
+                    ? "Auto-Fixing…"
+                    : "1-Click Auto-Fix"}
+                </button>
+              )}
               <button
                 type="button"
                 className="secondary"
@@ -152,7 +203,7 @@ export function IncidentsView({
               </button>
               <button
                 type="button"
-                className="primary"
+                className="secondary"
                 onClick={() => onNavigate("Recovery Center")}
               >
                 <RotateCcw size={14} /> Open Recovery Center
@@ -487,6 +538,8 @@ export function IncidentsView({
     return matchesSev && matchesStatus && matchesQuery;
   });
 
+  const openFiltered = filtered.filter((i) => i.status !== "RESOLVED");
+
   return (
     <section className="panel incident-panel">
       <div className="panel-head wrap">
@@ -497,6 +550,19 @@ export function IncidentsView({
         </div>
 
         <div className="inline">
+          {openFiltered.length > 0 && (
+            <button
+              type="button"
+              className="primary"
+              disabled={fixingAll || Boolean(fixingId)}
+              onClick={() => void runAutoFixAll(openFiltered)}
+            >
+              <Wand2 size={13} />
+              {fixingAll
+                ? "Auto-Fixing All…"
+                : `Auto-Fix All Open (${openFiltered.length})`}
+            </button>
+          )}
           <div className="search-inline">
             <Search size={14} />
             <input
@@ -550,6 +616,7 @@ export function IncidentsView({
               <th>AI Diagnosis</th>
               <th>MTTR</th>
               <th>Detected</th>
+              <th>Action</th>
             </tr>
           </thead>
           <tbody>
@@ -573,6 +640,22 @@ export function IncidentsView({
                   {inc.mttr_seconds ? `${inc.mttr_seconds}s` : "—"}
                 </td>
                 <td className="mono">{formatUtcTime(inc.detected_at)}</td>
+                <td onClick={(e) => e.stopPropagation()}>
+                  {inc.status !== "RESOLVED" ? (
+                    <button
+                      type="button"
+                      className="primary"
+                      style={{ padding: "4px 9px", fontSize: 11 }}
+                      disabled={fixingId === inc.id || fixingAll}
+                      onClick={() => void runSingleAutoFix(inc.id)}
+                    >
+                      <Wand2 size={12} />
+                      {fixingId === inc.id ? "Fixing…" : "Auto-Fix"}
+                    </button>
+                  ) : (
+                    <span className="mono green">Resolved</span>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>

@@ -316,6 +316,48 @@ export function SentinelConsole({
     }
   }
 
+  const handleAutoFixIncident = useCallback(
+    async (incidentId: string): Promise<boolean> => {
+      try {
+        const res = await fetch(
+          `/api/incidents/${encodeURIComponent(incidentId)}/auto-fix`,
+          { method: "POST" },
+        );
+        const json = (await res.json()) as {
+          ok?: boolean;
+          passed?: boolean;
+          incidentCode?: string;
+          actionId?: string;
+          mttrSeconds?: number;
+          alternativeActionId?: string;
+          summary?: string;
+          error?: string;
+        };
+        if (!res.ok) {
+          notify("error", json.error || "Auto-Fix failed.");
+          return false;
+        }
+        if (json.passed) {
+          notify(
+            "success",
+            `${json.incidentCode} auto-fixed via ${json.actionId} (${json.mttrSeconds ?? 0}s MTTR).`,
+          );
+        } else {
+          notify(
+            "info",
+            `${json.incidentCode}: verification did not clear (${json.summary}). Staged fallback "${json.alternativeActionId}".`,
+          );
+        }
+        await refreshDashboard();
+        return Boolean(json.passed);
+      } catch {
+        notify("error", "Network error while running Auto-Fix.");
+        return false;
+      }
+    },
+    [notify, refreshDashboard],
+  );
+
   async function runFaultInjection(e: React.FormEvent) {
     e.preventDefault();
     setInjecting(true);
@@ -545,6 +587,7 @@ export function SentinelConsole({
                   onToggleAutoProbe={() => void toggleAutoProbe()}
                   liveStream={liveStream}
                   onToggleLiveStream={toggleLiveStream}
+                  onAutoFixIncident={handleAutoFixIncident}
                 />
               </>
             )}
@@ -573,6 +616,7 @@ export function SentinelConsole({
                 onNavigate={navigate}
                 onRefreshDashboard={() => refreshDashboard()}
                 onNotify={notify}
+                onAutoFixIncident={handleAutoFixIncident}
               />
             )}
 
