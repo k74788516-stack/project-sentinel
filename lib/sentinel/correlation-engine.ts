@@ -20,6 +20,7 @@ export async function correlateAndCreateIncident(params: {
   deviations: DetectedDeviation[];
   metricSampleId?: string;
   actorName?: string;
+  allowNewAfterFailed?: boolean;
 }): Promise<{
   incidentId: string;
   incidentCode: string;
@@ -33,6 +34,7 @@ export async function correlateAndCreateIncident(params: {
     deviations,
     metricSampleId,
     actorName = "Anomaly Detection Engine",
+    allowNewAfterFailed = false,
   } = params;
 
   if (!deviations.length) {
@@ -63,17 +65,24 @@ export async function correlateAndCreateIncident(params: {
     relatedServiceIds.add(String(d.target_service_id));
   }
 
-  // 3. Look for existing active incident on this service or dependency neighborhood within 30 minutes
+  // 3. Look for existing active (or recent un-cleared FAILED) incident on this service/dependency neighborhood within 30 minutes
   const cutoffIso = new Date(Date.now() - 30 * 60_000).toISOString();
-  const { data: openIncidents } = await supabase
+  const incQuery = supabase
     .from("incidents")
     .select("id, incident_code, service_id, severity, status")
     .eq("workspace_id", workspaceId)
     .in("service_id", Array.from(relatedServiceIds))
-    .not("status", "in", '("RESOLVED","FAILED")')
     .gte("detected_at", cutoffIso)
     .order("detected_at", { ascending: false })
     .limit(1);
+
+  if (allowNewAfterFailed) {
+    incQuery.not("status", "in", '("RESOLVED","FAILED")');
+  } else {
+    incQuery.neq("status", "RESOLVED");
+  }
+
+  const { data: openIncidents } = await incQuery;
 
   const topSeverity = deviations.reduce<Severity>(
     (acc, d) => highestSeverity(acc, d.severity),

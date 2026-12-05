@@ -117,6 +117,7 @@ export async function POST(req: NextRequest) {
       source: "fault_injection",
     })),
     actorName: `${member.display_name} (Chaos Engine)`,
+    allowNewAfterFailed: true,
   });
 
   return NextResponse.json({

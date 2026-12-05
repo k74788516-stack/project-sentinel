@@ -63,6 +63,8 @@ export function IncidentsView({
   const [investigating, setInvestigating] = useState(false);
   const [fixingId, setFixingId] = useState("");
   const [fixingAll, setFixingAll] = useState(false);
+  const [clearingFailed, setClearingFailed] = useState(false);
+  const [showAllIncidents, setShowAllIncidents] = useState(false);
 
   useEffect(() => {
     if (!detailOpen || !selectedIncidentId) return;
@@ -142,6 +144,25 @@ export function IncidentsView({
     } finally {
       setFixingId("");
       setFixingAll(false);
+    }
+  }
+
+  async function clearFailedIncidents() {
+    setClearingFailed(true);
+    try {
+      const res = await fetch("/api/incidents/clear-failed", { method: "POST" });
+      const json = (await res.json()) as { clearedCount?: number; error?: string };
+      if (!res.ok) {
+        onNotify("error", json.error || "Failed to clear stale incidents.");
+        return;
+      }
+      onNotify(
+        "success",
+        `Cleared ${json.clearedCount ?? 0} stale failed incident(s) and restored healthy status.`,
+      );
+      await onRefreshDashboard();
+    } finally {
+      setClearingFailed(false);
     }
   }
 
@@ -551,6 +572,11 @@ export function IncidentsView({
   const openFiltered = filtered.filter(
     (i) => i.status !== "RESOLVED" && i.status !== "FAILED",
   );
+  const failedFiltered = filtered.filter((i) => i.status === "FAILED");
+  const isFilteredView =
+    severityFilter !== "all" || statusFilter !== "all" || searchQuery.trim().length > 0;
+  const visibleRows =
+    showAllIncidents || isFilteredView ? filtered : filtered.slice(0, 5);
 
   return (
     <section className="panel incident-panel">
@@ -584,6 +610,19 @@ export function IncidentsView({
               {fixingAll
                 ? "Auto-Fixing All…"
                 : `Auto-Fix All Open (${openFiltered.length})`}
+            </button>
+          )}
+          {failedFiltered.length > 0 && (
+            <button
+              type="button"
+              className="secondary"
+              disabled={clearingFailed}
+              onClick={() => void clearFailedIncidents()}
+            >
+              <CheckCircle2 size={13} />
+              {clearingFailed
+                ? "Clearing…"
+                : `Clear Failed (${failedFiltered.length})`}
             </button>
           )}
           <div className="search-inline">
@@ -643,7 +682,7 @@ export function IncidentsView({
             </tr>
           </thead>
           <tbody>
-            {filtered.map((inc) => (
+            {visibleRows.map((inc) => (
               <tr key={inc.id} onClick={() => onOpenDetail(inc.id)}>
                 <td>
                   <span className="incident-title">{inc.title}</span>
@@ -708,6 +747,19 @@ export function IncidentsView({
         </table>
         {!filtered.length && (
           <p className="empty">No incidents match the selected filters.</p>
+        )}
+        {filtered.length > 5 && !isFilteredView && (
+          <div className="inline" style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => setShowAllIncidents((v) => !v)}
+            >
+              {showAllIncidents
+                ? "Show less (latest 5)"
+                : `Show all (${filtered.length})`}
+            </button>
+          </div>
         )}
       </div>
     </section>

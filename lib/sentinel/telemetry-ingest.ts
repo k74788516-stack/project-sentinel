@@ -20,8 +20,16 @@ export async function ingestServiceTelemetry(params: {
   service: MonitoredService;
   samples: IngestSamplePayload[];
   actorName?: string;
+  allowNewAfterFailed?: boolean;
 }) {
-  const { supabase, workspace, service, samples, actorName } = params;
+  const {
+    supabase,
+    workspace,
+    service,
+    samples,
+    actorName,
+    allowNewAfterFailed = false,
+  } = params;
 
   const thresholds: AnomalyThresholds = {
     cpuWarningPct: workspace.cpu_warning_threshold,
@@ -124,6 +132,7 @@ export async function ingestServiceTelemetry(params: {
         deviations: evaluation.triggerAlerts,
         metricSampleId: String(insertedMetric.id),
         actorName,
+        allowNewAfterFailed,
       });
     }
   }

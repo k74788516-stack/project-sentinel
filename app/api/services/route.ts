@@ -194,6 +194,25 @@ export async function POST(req: NextRequest) {
     actorName: member.display_name,
   });
 
+  // Auto-calibrate latency SLO if the newly connected healthy endpoint naturally exceeds default threshold
+  if (
+    probeOutcome.healthy &&
+    probeOutcome.measuredLatencyMs >= workspace.latency_warning_threshold_ms &&
+    probeOutcome.measuredLatencyMs < 4000
+  ) {
+    const calibratedMs = Math.min(
+      5000,
+      Math.max(
+        workspace.latency_warning_threshold_ms,
+        Math.ceil((probeOutcome.measuredLatencyMs * 1.45) / 100) * 100,
+      ),
+    );
+    await supabase
+      .from("workspaces")
+      .update({ latency_warning_threshold_ms: calibratedMs })
+      .eq("id", workspace.id);
+  }
+
   await supabase.from("audit_logs").insert({
     workspace_id: workspace.id,
     actor_id: user.id,

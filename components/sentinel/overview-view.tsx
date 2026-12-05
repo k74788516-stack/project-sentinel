@@ -236,7 +236,7 @@ export function OverviewView({
   ];
 
   const activeIncidents = data.incidents.filter(
-    (i) => i.status !== "RESOLVED",
+    (i) => i.status !== "RESOLVED" && i.status !== "FAILED",
   );
 
   return (
@@ -548,7 +548,7 @@ export function OverviewView({
             </thead>
             <tbody>
               {(activeIncidents.length ? activeIncidents : data.incidents)
-                .slice(0, 6)
+                .slice(0, 4)
                 .map((inc) => (
                   <tr key={inc.id} onClick={() => onSelectIncident(inc)}>
                     <td>
