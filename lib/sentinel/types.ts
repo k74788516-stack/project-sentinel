@@ -148,9 +148,34 @@ export interface AdaptionIncidentEvaluation
   validation_notes?: string[];
 }
 
+export const AdaptionHistoryPatternSchema = z.object({
+  executive_summary: z.string().min(12).max(1200),
+  recurring_patterns: z.array(z.string().min(6).max(400)).min(1).max(5),
+  effective_precedents: z.string().min(8).max(700),
+  failed_approaches_to_avoid: z.string().min(6).max(600),
+  recommended_lesson: z.string().min(8).max(700),
+  pattern_confidence: z.enum(["high", "medium", "low"]),
+});
+
+export interface AdaptionHistoryAnalysis
+  extends z.infer<typeof AdaptionHistoryPatternSchema> {
+  provider: "adaption";
+  model: string;
+  response_id: string | null;
+  status: "completed" | "fallback";
+  analyzed_at: string;
+  latency_ms: number;
+  records_analyzed: {
+    incidents: number;
+    remediation_runs: number;
+    kb_entries: number;
+  };
+}
+
 export type IncidentAiRawReport = AIInvestigationOutput & {
   adaption_evaluation?: AdaptionIncidentEvaluation | null;
   last_execution_proof?: CloudExecutionProof | null;
+  history_analysis?: AdaptionHistoryAnalysis | null;
 };
 
 export interface WorkspaceConfig {

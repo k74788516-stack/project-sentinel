@@ -600,10 +600,13 @@ export function OverviewView({
                                           1000,
                                       ),
                                   );
-                                  return rem > 0 ? `Auto ${rem}s` : "Auto-healing…";
+                                  return rem > 0 ? `Auto ${rem}s` : "Escalate ready";
                                 })()}
                               </small>
                             )}
+                          {inc.status === "FAILED" && (
+                            <small className="mono red">Needs review</small>
+                          )}
                         </div>
                       ) : (
                         <span className="mono green">Resolved</span>
@@ -626,6 +629,7 @@ export function OverviewView({
             <div className="panel-name">
               <History />
               <h2>Recent Operations Activity</h2>
+              <span className="count">{Math.min(3, data.auditLogs.length)}</span>
             </div>
             <button
               type="button"
@@ -636,7 +640,7 @@ export function OverviewView({
             </button>
           </div>
           <div className="timeline-list">
-            {data.auditLogs.slice(0, 7).map((evt) => (
+            {data.auditLogs.slice(0, 3).map((evt) => (
               <div className="timeline-item" key={evt.id}>
                 <div className="timeline-meta">
                   <StatusPill text={evt.event_type} />

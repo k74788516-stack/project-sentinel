@@ -68,6 +68,7 @@ export function ServicesView({
   const [vercelTeamId, setVercelTeamId] = useState("");
   const [vercelToken, setVercelToken] = useState("");
   const [savingCloud, setSavingCloud] = useState(false);
+  const [showAllLogs, setShowAllLogs] = useState(false);
 
   async function loadDetail(id: string) {
     if (!id) {
@@ -102,6 +103,7 @@ export function ServicesView({
           const payload = (await res.json()) as ServiceDetailPayload;
           if (active) {
             setDetail(payload);
+            setShowAllLogs(false);
             setWebhookInput(payload.service.recovery_webhook_url || "");
             setVercelProjectId(String(payload.service.metadata?.vercel_project_id || ""));
             setVercelTeamId(String(payload.service.metadata?.vercel_team_id || ""));
@@ -561,9 +563,25 @@ export function ServicesView({
           </div>
 
           <div className="panel content-card full-width">
-            <h3>Recent Service Events &amp; Probe Logs</h3>
+            <div className="panel-head full-width wrap">
+              <div className="panel-name">
+                <h3>Recent Service Events &amp; Probe Logs</h3>
+                <span className="count">{detail.logs.length}</span>
+              </div>
+              {detail.logs.length > 2 && (
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setShowAllLogs((v) => !v)}
+                >
+                  {showAllLogs
+                    ? "Show less (2)"
+                    : `Show all (${detail.logs.length})`}
+                </button>
+              )}
+            </div>
             <div className="stack full-width">
-              {detail.logs.slice(0, 8).map((l) => (
+              {detail.logs.slice(0, showAllLogs ? detail.logs.length : 2).map((l) => (
                 <div className="log-entry" key={l.id}>
                   <div className="log-row-static">
                     <small className="mono">{formatUtcTime(l.logged_at)}</small>

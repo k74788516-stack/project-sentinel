@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Sparkles,
   ArrowRight,
@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  RefreshCw,
 } from "lucide-react";
 import {
   CloudProofPanel,
@@ -19,7 +20,10 @@ import {
   type SentinelPage,
 } from "./ui-helpers";
 import type { IncidentBundle } from "@/lib/sentinel/incident-loader";
-import type { IncidentRecord } from "@/lib/sentinel/types";
+import type {
+  AdaptionHistoryAnalysis,
+  IncidentRecord,
+} from "@/lib/sentinel/types";
 import {
   ADAPTION_ALLOWED_MODELS,
   ADAPTION_COPILOT_DEFAULT_MODEL,
@@ -54,8 +58,46 @@ export function InvestigationView({
   const [copilotModel, setCopilotModel] = useState<string>(
     ADAPTION_COPILOT_DEFAULT_MODEL,
   );
+  const copilotModelRef = useRef(copilotModel);
+  useEffect(() => {
+    copilotModelRef.current = copilotModel;
+  }, [copilotModel]);
+
   const [asking, setAsking] = useState(false);
   const [turns, setTurns] = useState<CopilotTurn[]>([]);
+  const [showAllEvidence, setShowAllEvidence] = useState(false);
+  const [historyAnalysis, setHistoryAnalysis] =
+    useState<AdaptionHistoryAnalysis | null>(null);
+  const [analyzingHistory, setAnalyzingHistory] = useState(false);
+  const autoAnalyzedRef = useRef<Set<string>>(new Set());
+
+  const runHistoryAnalysis = useCallback(
+    async (incId: string, modelOverride?: string) => {
+      setAnalyzingHistory(true);
+      try {
+        const res = await fetch(
+          `/api/incidents/${encodeURIComponent(incId)}/history-analysis`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ model: modelOverride || copilotModelRef.current }),
+          },
+        );
+        if (res.ok) {
+          const json = (await res.json()) as {
+            ok?: boolean;
+            analysis?: AdaptionHistoryAnalysis;
+          };
+          if (json.analysis) {
+            setHistoryAnalysis(json.analysis);
+          }
+        }
+      } finally {
+        setAnalyzingHistory(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!selectedIncidentId) return;
@@ -64,13 +106,22 @@ export function InvestigationView({
       const res = await fetch(`/api/incidents/${encodeURIComponent(selectedIncidentId)}`);
       if (active && res.ok) {
         const payload = (await res.json()) as IncidentBundle;
-        if (active) setBundle(payload);
+        if (active) {
+          setBundle(payload);
+          setShowAllEvidence(false);
+          const persisted = payload.incident.ai_raw_report?.history_analysis ?? null;
+          setHistoryAnalysis(persisted);
+          if (!persisted && !autoAnalyzedRef.current.has(payload.incident.id)) {
+            autoAnalyzedRef.current.add(payload.incident.id);
+            void runHistoryAnalysis(payload.incident.id);
+          }
+        }
       }
     })();
     return () => {
       active = false;
     };
-  }, [selectedIncidentId]);
+  }, [selectedIncidentId, runHistoryAnalysis]);
 
   async function runGeminiRca() {
     if (!selectedIncidentId) return;
@@ -313,9 +364,9 @@ export function InvestigationView({
 
           <section className="panel content-card">
             <div className="eyebrow">
-              <Sparkles size={12} /> GEMINI POSTMORTEM COPILOT
+              <Sparkles size={12} /> ADAPTION AI POSTMORTEM COPILOT
             </div>
-            <p>Ask follow-up questions about how {inc.incident_code} was resolved.</p>
+            <p>Ask Adaption AI follow-up questions about how {inc.incident_code} was resolved.</p>
             <div className="chat-history">
               {turns.map((t) => (
                 <div key={t.id}>
@@ -332,8 +383,8 @@ export function InvestigationView({
               }}
             >
               <input
-                aria-label="Ask SRE Copilot"
-                placeholder={`Ask Gemini about ${inc.incident_code} resolution…`}
+                aria-label="Ask Adaption SRE Copilot"
+                placeholder={`Ask Adaption AI about ${inc.incident_code} resolution…`}
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
                 maxLength={600}
@@ -387,18 +438,37 @@ export function InvestigationView({
                 </div>
               </div>
 
-              <strong>Cited Evidence Records ({bundle.evidence.length})</strong>
+              <div className="panel-head full-width wrap">
+                <strong>Cited Evidence Records ({bundle.evidence.length})</strong>
+                {bundle.evidence.length > 3 && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => setShowAllEvidence((v) => !v)}
+                  >
+                    {showAllEvidence
+                      ? "Show less (3)"
+                      : `Show all (${bundle.evidence.length})`}
+                  </button>
+                )}
+              </div>
+              <small className="muted">
+                Verified PostgreSQL telemetry, log, and postmortem IDs passed into AI prompts
+                and checked by Adaption Judge so the AI cannot fabricate causes.
+              </small>
               <div className="stack full-width">
-                {bundle.evidence.slice(0, 6).map((ev) => (
-                  <div className="code" key={ev.id}>
-                    <div className="inline">
-                      <StatusPill text={ev.evidence_type} />
-                      <small className="mono muted">{ev.reference_id.slice(0, 14)}</small>
+                {bundle.evidence
+                  .slice(0, showAllEvidence ? bundle.evidence.length : 3)
+                  .map((ev) => (
+                    <div className="code" key={ev.id}>
+                      <div className="inline">
+                        <StatusPill text={ev.evidence_type} />
+                        <small className="mono muted">{ev.reference_id.slice(0, 14)}</small>
+                      </div>
+                      <div>{ev.title}</div>
+                      <small className="muted">{ev.summary}</small>
                     </div>
-                    <div>{ev.title}</div>
-                    <small className="muted">{ev.summary}</small>
-                  </div>
-                ))}
+                  ))}
               </div>
             </section>
 
@@ -510,22 +580,91 @@ export function InvestigationView({
           {/* Historical Knowledge Base Precedents + Adaption AI SRE Copilot */}
           <div className="two-col">
             <section className="panel content-card">
-              <div className="panel-name">
-                <BookOpen size={16} />
-                <h3>Historical Knowledge Base Context</h3>
-              </div>
-              {bundle.historicalKb.slice(0, 3).map((kb) => (
-                <div className="code full-width" key={kb.id}>
-                  <div className="inline">
-                    <StatusPill text={kb.remediation_action} />
-                    <small className="mono">{kb.resolution_seconds}s MTTR</small>
-                  </div>
-                  <strong>{kb.service_name}: {kb.problem_pattern}</strong>
-                  <p>{kb.root_cause}</p>
+              <div className="panel-head full-width wrap">
+                <div className="panel-name">
+                  <BookOpen size={16} className="purple" />
+                  <h3>Adaption AI Historical Intelligence</h3>
                 </div>
-              ))}
-              {!bundle.historicalKb.length && (
-                <p className="muted">No historical Knowledge Base entries yet.</p>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={analyzingHistory}
+                  onClick={() => void runHistoryAnalysis(inc.id, copilotModel)}
+                >
+                  <RefreshCw size={13} className={analyzingHistory ? "spin" : ""} />
+                  {analyzingHistory ? "Analyzing History…" : "Analyze Full History"}
+                </button>
+              </div>
+
+              {analyzingHistory && !historyAnalysis ? (
+                <p className="muted">
+                  Adaption AI is synthesizing all past incidents, remediation outcomes, and
+                  Knowledge Base postmortems…
+                </p>
+              ) : historyAnalysis ? (
+                <div className="stack full-width">
+                  <div className="inline wrap">
+                    <StatusPill text={historyAnalysis.status} />
+                    <span className="pill purple mono">{historyAnalysis.model}</span>
+                    <small className="mono muted">
+                      Analyzed {historyAnalysis.records_analyzed.incidents} incidents ·{" "}
+                      {historyAnalysis.records_analyzed.remediation_runs} runs ·{" "}
+                      {historyAnalysis.records_analyzed.kb_entries} KB entries ·{" "}
+                      confidence: {historyAnalysis.pattern_confidence}
+                    </small>
+                  </div>
+
+                  <p>{historyAnalysis.executive_summary}</p>
+
+                  <div className="code full-width stack">
+                    <small className="purple">Recurring Historical Patterns</small>
+                    {historyAnalysis.recurring_patterns.map((pat, idx) => (
+                      <p key={idx}>• {pat}</p>
+                    ))}
+                  </div>
+
+                  <div className="two-col full-width">
+                    <div className="code">
+                      <small className="green">What Worked Previously</small>
+                      <p>{historyAnalysis.effective_precedents}</p>
+                    </div>
+                    <div className="code">
+                      <small className="amber">Failures to Avoid</small>
+                      <p>{historyAnalysis.failed_approaches_to_avoid}</p>
+                    </div>
+                  </div>
+
+                  <div className="notice full-width">
+                    <Sparkles size={14} className="purple" />
+                    <span>
+                      <strong>Recommended Lesson:</strong> {historyAnalysis.recommended_lesson}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <p className="muted">
+                  Click Analyze Full History to synthesize historical patterns with Adaption AI.
+                </p>
+              )}
+
+              {bundle.historicalKb.length > 0 && (
+                <details className="full-width">
+                  <summary>
+                    Raw Knowledge Base Postmortems ({bundle.historicalKb.length})
+                  </summary>
+                  <div className="stack full-width" style={{ marginTop: 8 }}>
+                    {bundle.historicalKb.slice(0, 5).map((kb) => (
+                      <div className="code full-width" key={kb.id}>
+                        <div className="inline">
+                          <StatusPill text={kb.remediation_action} />
+                          <small className="mono">{kb.resolution_seconds}s MTTR</small>
+                        </div>
+                        <strong>{kb.service_name}: {kb.problem_pattern}</strong>
+                        <p>{kb.root_cause}</p>
+                      </div>
+                    ))}
+                  </div>
+                </details>
               )}
             </section>
 

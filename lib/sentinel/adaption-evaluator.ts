@@ -3,7 +3,9 @@ import { redactSensitiveText } from "./security";
 import type { IncidentBundle } from "./incident-loader";
 import {
   AdaptionEvaluationResultSchema,
+  AdaptionHistoryPatternSchema,
   type AIInvestigationOutput,
+  type AdaptionHistoryAnalysis,
   type AdaptionIncidentEvaluation,
   type IncidentEvidence,
   type KnowledgeBaseEntry,
@@ -579,4 +581,164 @@ export function buildAdaptionTrainingJsonl(
   }
 
   return lines.join("\n");
+}
+
+/**
+ * Uses Adaption Labs AI to synthesize recurring failure patterns, working fixes,
+ * failed approaches to avoid, and MTTR insights across ALL historical workspace incidents,
+ * remediation runs, and Knowledge Base entries.
+ */
+export async function analyzeIncidentHistoryWithAdaption(params: {
+  currentIncident: {
+    incident_code: string;
+    title: string;
+    severity: string;
+    summary: string;
+    service_name: string;
+  };
+  pastIncidents: Array<{
+    incident_code: string;
+    title: string;
+    status: string;
+    severity: string;
+    ai_root_cause: string | null;
+    mttr_seconds: number | null;
+    detected_at: string;
+  }>;
+  pastRuns: Array<{
+    action_id: string;
+    verification_status: string;
+    verification_summary: string | null;
+    created_at: string;
+  }>;
+  kbEntries: KnowledgeBaseEntry[];
+  preferredModel?: string;
+}): Promise<AdaptionHistoryAnalysis> {
+  const { currentIncident, pastIncidents, pastRuns, kbEntries } = params;
+  const counts = {
+    incidents: pastIncidents.length,
+    remediation_runs: pastRuns.length,
+    kb_entries: kbEntries.length,
+  };
+
+  const apiKey = process.env.ADAPTION_API_KEY?.trim();
+  const buildFallback = (reason: string): AdaptionHistoryAnalysis => {
+    const resolved = pastIncidents.filter((i) => i.status === "RESOLVED");
+    const passedActions = pastRuns.filter((r) => r.verification_status === "passed");
+    const failedActions = pastRuns.filter((r) => r.verification_status === "failed");
+    return {
+      provider: "adaption",
+      model: "adaption-history-fallback-v1",
+      response_id: null,
+      status: "fallback",
+      analyzed_at: new Date().toISOString(),
+      latency_ms: 1,
+      records_analyzed: counts,
+      executive_summary: `Analyzed ${counts.incidents} historical incidents (${resolved.length} resolved), ${counts.remediation_runs} remediation runs, and ${counts.kb_entries} Knowledge Base postmortems (${reason}).`,
+      recurring_patterns: [
+        kbEntries[0]
+          ? `Recurring pattern on ${kbEntries[0].service_name}: ${kbEntries[0].problem_pattern}`
+          : `Active pattern matching ${currentIncident.title}`,
+      ],
+      effective_precedents: passedActions.length
+        ? `${passedActions.length} verified recovery run(s); top successful action: ${passedActions[0].action_id}.`
+        : "No verified historical recovery precedent recorded yet.",
+      failed_approaches_to_avoid: failedActions.length
+        ? `${failedActions.length} prior run(s) failed verification (e.g. ${failedActions[0].action_id}).`
+        : "No recurring failed actions observed.",
+      recommended_lesson:
+        "Review past MTTR outliers and address persistent endpoint bottlenecks alongside automated remediation.",
+      pattern_confidence: counts.incidents >= 3 ? "medium" : "low",
+    };
+  };
+
+  if (!apiKey) {
+    return buildFallback("ADAPTION_API_KEY not configured");
+  }
+
+  const instructions = `You are Project Sentinel's Adaption AI Historical Intelligence Analyst.
+Analyze ALL historical incidents, remediation runs (passed vs failed), and Knowledge Base postmortems in relation to the current incident.
+Identify genuine cross-incident patterns, which fixes worked vs which fixes failed repeatedly (and why), and actionable operational insights.
+
+Respond ONLY with a single valid JSON object (no markdown fences) matching this schema:
+{
+  "executive_summary": "2-3 sentence synthesis connecting the current incident to the full historical pattern",
+  "recurring_patterns": ["specific historical pattern 1", "specific historical pattern 2"],
+  "effective_precedents": "which past actions resolved similar issues cleanly and observed MTTR",
+  "failed_approaches_to_avoid": "which remediation attempts failed in history and what caused those failures",
+  "recommended_lesson": "concrete strategic recommendation to prevent repeat incidents on this service",
+  "pattern_confidence": "high" | "medium" | "low"
+}`;
+
+  const inputPayload = JSON.stringify(
+    {
+      current_incident: currentIncident,
+      historical_incidents: pastIncidents.slice(0, 25),
+      historical_remediation_runs: pastRuns.slice(0, 30),
+      knowledge_base_postmortems: kbEntries.slice(0, 15).map((k) => ({
+        service_name: k.service_name,
+        problem_pattern: k.problem_pattern,
+        root_cause: k.root_cause,
+        remediation_action: k.remediation_action,
+        resolution_seconds: k.resolution_seconds,
+      })),
+    },
+    null,
+    2,
+  );
+
+  const candidates = Array.from(
+    new Set(
+      [
+        params.preferredModel,
+        process.env.ADAPTION_COPILOT_MODEL,
+        ADAPTION_COPILOT_DEFAULT_MODEL,
+        ...ADAPTION_ALLOWED_MODELS,
+      ].filter((m): m is string => Boolean(m && m.trim())),
+    ),
+  );
+
+  const start = Date.now();
+  const errors: string[] = [];
+
+  for (const model of candidates) {
+    try {
+      const response = await callAdaptionResponsesApi({
+        apiKey,
+        model,
+        instructions,
+        input: inputPayload,
+        maxOutputTokens: 700,
+      });
+      const jsonText = extractAdaptionJsonObject(response.text);
+      const parsed = AdaptionHistoryPatternSchema.safeParse(JSON.parse(jsonText));
+      if (!parsed.success) {
+        errors.push(`${model}: schema validation failed`);
+        continue;
+      }
+
+      return {
+        provider: "adaption",
+        model: response.model,
+        response_id: response.responseId,
+        status: "completed",
+        analyzed_at: new Date().toISOString(),
+        latency_ms: Math.max(1, Date.now() - start),
+        records_analyzed: counts,
+        ...parsed.data,
+        executive_summary: redactSensitiveText(parsed.data.executive_summary),
+        effective_precedents: redactSensitiveText(parsed.data.effective_precedents),
+        failed_approaches_to_avoid: redactSensitiveText(
+          parsed.data.failed_approaches_to_avoid,
+        ),
+        recommended_lesson: redactSensitiveText(parsed.data.recommended_lesson),
+      };
+    } catch (err) {
+      errors.push(
+        err instanceof Error ? redactSensitiveText(err.message) : "Adaption API error",
+      );
+    }
+  }
+
+  return buildFallback(errors.join(" | ") || "Adaption unavailable");
 }

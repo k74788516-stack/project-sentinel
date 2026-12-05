@@ -13,6 +13,7 @@ import {
 import { evaluateRecoveryVerification } from "@/lib/sentinel/verification-engine";
 import { runEvaluationSuite } from "@/lib/sentinel/evaluation";
 import {
+  analyzeIncidentHistoryWithAdaption,
   buildAdaptionTrainingJsonl,
   buildDeterministicAdaptionFallback,
   evaluateIncidentWithAdaption,
@@ -603,5 +604,59 @@ describe("Evaluation Suite & Security Redaction", () => {
     expect(sanitized.metadata.vercel_token_enc).toBeUndefined();
     expect(sanitized.metadata.vercel_configured).toBe(true);
     expect(sanitized.metadata.vercel_token_hint).toBe("••••9999");
+  });
+
+  it("synthesizes historical incident patterns via Adaption AI", async () => {
+    const prevKey = process.env.ADAPTION_API_KEY;
+    process.env.ADAPTION_API_KEY = "pt_live_history_test_1111";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: "resp_hist_1",
+          model: "gemma-4-26b-a4b-it",
+          output_text: JSON.stringify({
+            executive_summary: "Analyzed 3 historical incidents showing repeated sync health stalls on Backend-FixMyCmapus.",
+            recurring_patterns: ["Latency spikes above 1500ms during cold DB queries"],
+            effective_precedents: "scale_worker + warmup resolved prior latency stalls cleanly.",
+            failed_approaches_to_avoid: "Repeated restart_service without async telemetry offload fails SLO.",
+            recommended_lesson: "Offload synchronous metrics POST from /api/health.",
+            pattern_confidence: "high",
+          }),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    try {
+      const analysis = await analyzeIncidentHistoryWithAdaption({
+        currentIncident: {
+          incident_code: "INC-2055",
+          title: "Backend latency anomaly",
+          severity: "high",
+          summary: "1720ms latency",
+          service_name: "Backend-FixMyCmapus",
+        },
+        pastIncidents: [
+          {
+            incident_code: "INC-2045",
+            title: "Latency spike",
+            status: "RESOLVED",
+            severity: "high",
+            ai_root_cause: "DB cold start",
+            mttr_seconds: 120,
+            detected_at: new Date().toISOString(),
+          },
+        ],
+        pastRuns: [],
+        kbEntries: [],
+      });
+      expect(analysis.status).toBe("completed");
+      expect(analysis.model).toBe("gemma-4-26b-a4b-it");
+      expect(analysis.recurring_patterns).toHaveLength(1);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevKey === undefined) delete process.env.ADAPTION_API_KEY;
+      else process.env.ADAPTION_API_KEY = prevKey;
+    }
   });
 });
