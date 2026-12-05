@@ -8,6 +8,7 @@ import {
   buildAdaptionTrainingJsonl,
   evaluateBundleWithAdaption,
   isAdaptionConfigured,
+  resolveIncidentInvestigationReport,
 } from "@/lib/sentinel/adaption-evaluator";
 import { loadIncidentBundle } from "@/lib/sentinel/incident-loader";
 import { checkRateLimit } from "@/lib/sentinel/rate-limit";
@@ -189,16 +190,20 @@ export async function POST(req: NextRequest) {
   const outcomes = await Promise.all(
     targetIds.map(async (targetId) => {
       const bundle = await loadIncidentBundle(supabase, workspace.id, targetId);
-      if (!bundle || !bundle.incident.ai_raw_report) return null;
+      if (!bundle) return null;
+
+      const baseReport = resolveIncidentInvestigationReport(bundle);
+      if (!baseReport) return null;
 
       const evalResult = await evaluateBundleWithAdaption({
         bundle,
+        investigation: baseReport,
         preferredModel: parsed.data.model,
       });
       if (!evalResult) return null;
 
       const updatedReport: IncidentAiRawReport = {
-        ...bundle.incident.ai_raw_report,
+        ...baseReport,
         adaption_evaluation: evalResult,
       };
 

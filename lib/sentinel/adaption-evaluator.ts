@@ -398,13 +398,79 @@ Respond with ONLY a single valid JSON object (no markdown fences) matching this 
   );
 }
 
+export function resolveIncidentInvestigationReport(
+  bundle: IncidentBundle,
+): AIInvestigationOutput | null {
+  if (bundle.incident.ai_raw_report) {
+    return bundle.incident.ai_raw_report;
+  }
+  if (
+    bundle.incident.ai_status === "pending" &&
+    !bundle.incident.ai_root_cause
+  ) {
+    return null;
+  }
+  const latestRun = bundle.remediationRuns[0];
+  const actionId: RemediationActionId =
+    (latestRun?.action_id as RemediationActionId | undefined) &&
+    latestRun.action_id in ACTION_REGISTRY
+      ? (latestRun.action_id as RemediationActionId)
+      : "restart_service";
+  const spec = ACTION_REGISTRY[actionId];
+
+  const supporting = bundle.evidence.slice(0, 3).map((e) => ({
+    evidence_type: e.evidence_type,
+    evidence_id: e.reference_id,
+    explanation: `${e.title}: ${e.summary}`,
+  }));
+
+  return {
+    incident_summary: `${bundle.incident.title}: ${bundle.incident.summary}`,
+    likely_root_cause:
+      bundle.incident.ai_root_cause || bundle.incident.summary,
+    confidence:
+      bundle.incident.ai_confidence !== null
+        ? Number(bundle.incident.ai_confidence)
+        : 0.85,
+    uncertainty_note: "",
+    supporting_evidence: supporting.length
+      ? supporting
+      : [
+          {
+            evidence_type: "alert",
+            evidence_id: bundle.incident.incident_code,
+            explanation: bundle.incident.summary,
+          },
+        ],
+    alternative_causes: Array.isArray(bundle.incident.ai_alternative_causes)
+      ? bundle.incident.ai_alternative_causes
+      : [],
+    recommended_action: {
+      action_id: actionId,
+      reason:
+        latestRun?.reason ||
+        `Selected ${spec.label} based on persisted incident evidence.`,
+      expected_result: latestRun?.expected_result || spec.expected_effect,
+      requires_approval: true,
+    },
+    verification_plan:
+      Array.isArray(bundle.incident.ai_verification_plan) &&
+      bundle.incident.ai_verification_plan.length >= 2
+        ? bundle.incident.ai_verification_plan
+        : [
+            `Confirm ${bundle.service.name} health transitions to nominal`,
+            "Verify SLO telemetry stays within thresholds for 3 samples",
+          ],
+  };
+}
+
 export function buildAdaptionEvalContextFromBundle(
   bundle: IncidentBundle,
   investigation?: AIInvestigationOutput | null,
   primaryModel?: string | null,
   preferredModel?: string,
 ): AdaptionEvalContext | null {
-  const report = investigation ?? bundle.incident.ai_raw_report;
+  const report = investigation ?? resolveIncidentInvestigationReport(bundle);
   if (!report) return null;
 
   const dependencies = bundle.affectedServices
@@ -465,16 +531,21 @@ export function buildAdaptionTrainingJsonl(
   const lines: string[] = [];
 
   for (const inc of incidents) {
-    if (!inc.ai_raw_report) continue;
-    const judge = inc.ai_raw_report.adaption_evaluation ?? null;
-    const cleanReport = {
-      incident_summary: inc.ai_raw_report.incident_summary,
-      likely_root_cause: inc.ai_raw_report.likely_root_cause,
-      confidence: inc.ai_raw_report.confidence,
-      uncertainty_note: inc.ai_raw_report.uncertainty_note,
-      recommended_action: inc.ai_raw_report.recommended_action,
-      verification_plan: inc.ai_raw_report.verification_plan,
-    };
+    if (!inc.ai_raw_report && !inc.ai_root_cause) continue;
+    const judge = inc.ai_raw_report?.adaption_evaluation ?? null;
+    const cleanReport = inc.ai_raw_report
+      ? {
+          incident_summary: inc.ai_raw_report.incident_summary,
+          likely_root_cause: inc.ai_raw_report.likely_root_cause,
+          confidence: inc.ai_raw_report.confidence,
+          uncertainty_note: inc.ai_raw_report.uncertainty_note,
+          recommended_action: inc.ai_raw_report.recommended_action,
+          verification_plan: inc.ai_raw_report.verification_plan,
+        }
+      : {
+          incident_summary: inc.summary,
+          likely_root_cause: inc.ai_root_cause,
+        };
 
     lines.push(
       JSON.stringify({

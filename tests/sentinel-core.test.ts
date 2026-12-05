@@ -17,6 +17,7 @@ import {
   buildDeterministicAdaptionFallback,
   evaluateIncidentWithAdaption,
   extractAdaptionJsonObject,
+  resolveIncidentInvestigationReport,
 } from "@/lib/sentinel/adaption-evaluator";
 import {
   AIInvestigationOutputSchema,
@@ -424,6 +425,43 @@ describe("Evaluation Suite & Security Redaction", () => {
       expect(parsedLine.messages).toHaveLength(3);
       expect(parsedLine.metadata.adaption_verdict).toBe("PASS");
       expect(parsedLine.metadata.adaption_overall_score).toBe(86);
+
+      // Ensure seeded historical incidents without ai_raw_report also resolve cleanly
+      const syntheticReport = resolveIncidentInvestigationReport({
+        incident: {
+          id: "inc-seed-1",
+          workspace_id: SAMPLE_SERVICE.workspace_id,
+          incident_code: "INC-2043",
+          service_id: SAMPLE_SERVICE.id,
+          title: "Seeded Incident",
+          severity: "high",
+          status: "RESOLVED",
+          assigned_to: "Alex",
+          summary: "Queue spike",
+          ai_root_cause: "Retry burst saturated workers.",
+          ai_confidence: 0.91,
+          ai_alternative_causes: [],
+          ai_verification_plan: ["Check CPU < 70%", "Check queue < 10"],
+          ai_raw_report: null,
+          ai_model: "gemini-3.5-flash-lite",
+          ai_status: "completed",
+          resolution_summary: "Scaled workers",
+          mttr_seconds: 120,
+          detected_at: new Date().toISOString(),
+          resolved_at: new Date().toISOString(),
+        },
+        service: SAMPLE_SERVICE,
+        affectedServices: [],
+        evidence: [],
+        alerts: [],
+        logs: [],
+        metrics: [],
+        remediationRuns: [],
+        approvals: [],
+        auditLogs: [],
+        historicalKb: [],
+      });
+      expect(syntheticReport?.likely_root_cause).toBe("Retry burst saturated workers.");
 
       // Ensure fallback helper also produces bounded scores
       const fb = buildDeterministicAdaptionFallback(ctx, "test");
