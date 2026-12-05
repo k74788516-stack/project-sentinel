@@ -139,6 +139,8 @@ export function OverviewView({
   probingAll,
   autoProbe,
   onToggleAutoProbe,
+  liveStream,
+  onToggleLiveStream,
 }: {
   data: DashboardPayload;
   rangeHours: number;
@@ -151,6 +153,8 @@ export function OverviewView({
   probingAll: boolean;
   autoProbe: boolean;
   onToggleAutoProbe: () => void;
+  liveStream: boolean;
+  onToggleLiveStream: () => void;
 }) {
   const [tab, setTab] = useState(0);
   const chartId = useId().replace(/:/g, "");
@@ -292,23 +296,41 @@ export function OverviewView({
       {/* Main Grid: Performance Monitoring + Infrastructure Health */}
       <div className="overview-grid">
         <section className="panel metrics">
-          <div className="panel-head">
+          <div className="panel-head wrap">
             <div className="panel-name">
               <ChartNoAxesCombined />
               <h2>Performance Monitoring</h2>
             </div>
-            <label className="range">
-              <Clock3 size={13} />
-              <select
-                aria-label="Metrics time range"
-                value={rangeHours}
-                onChange={(e) => onChangeRange(Number(e.target.value))}
+            <div className="inline">
+              <button
+                type="button"
+                className={liveStream ? "primary" : "secondary"}
+                style={{ padding: "4px 9px", fontSize: 11 }}
+                disabled={data.services.length === 0}
+                onClick={() => {
+                  if (!liveStream) setTab(1);
+                  onToggleLiveStream();
+                }}
               >
-                <option value={1}>Last 1 hour</option>
-                <option value={6}>Last 6 hours</option>
-                <option value={24}>Last 24 hours</option>
-              </select>
-            </label>
+                <i
+                  className={`status-dot ${liveStream ? "green pulse-dot" : "blue"}`}
+                />
+                {liveStream ? "Streaming Live (5s)" : "Start Live (5s)"}
+              </button>
+              <label className="range">
+                <Clock3 size={13} />
+                <select
+                  aria-label="Metrics time range"
+                  value={rangeHours}
+                  onChange={(e) => onChangeRange(Number(e.target.value))}
+                >
+                  <option value={0}>Live (Real-time)</option>
+                  <option value={1}>Last 1 hour</option>
+                  <option value={6}>Last 6 hours</option>
+                  <option value={24}>Last 24 hours</option>
+                </select>
+              </label>
+            </div>
           </div>
 
           <div className="metric-tabs">
@@ -392,16 +414,26 @@ export function OverviewView({
                 className="text-btn"
                 disabled={probingAll || data.services.length === 0}
                 onClick={onProbeAll}
-                title="Probe all connected services right now"
+                title="Run one manual live check now"
               >
                 <RefreshCw size={12} className={probingAll ? "spin" : ""} />
                 Probe
               </button>
               <button
                 type="button"
-                className={`text-btn ${autoProbe ? "green" : ""}`}
+                className={`text-btn ${liveStream ? "green" : ""}`}
+                disabled={data.services.length === 0}
+                onClick={onToggleLiveStream}
+                title="Stream real-time live probes every 5 seconds and update graph live"
+              >
+                <i className={`status-dot ${liveStream ? "green" : "blue"}`} />
+                {liveStream ? "Live 5s ON" : "Live 5s"}
+              </button>
+              <button
+                type="button"
+                className={`text-btn ${autoProbe ? "teal" : ""}`}
                 onClick={onToggleAutoProbe}
-                title="Toggle 30-second live HTTPS polling"
+                title="Toggle saved 30-second background polling"
               >
                 {autoProbe ? "Auto 30s ON" : "Auto 30s"}
               </button>

@@ -74,7 +74,7 @@ export function SentinelConsole({
   const [page, setPage] = useState<SentinelPage>("Overview");
   const [collapsed, setCollapsed] = useState(false);
   const [mobileMenu, setMobileMenu] = useState(false);
-  const [rangeHours, setRangeHours] = useState(6);
+  const [rangeHours, setRangeHours] = useState(0);
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [loading, setLoading] = useState(initialAuthenticated);
 
@@ -89,6 +89,7 @@ export function SentinelConsole({
   const [toast, setToast] = useState<ToastNotice | null>(null);
   const [probingAll, setProbingAll] = useState(false);
   const [autoProbe, setAutoProbe] = useState(false);
+  const [liveStream, setLiveStream] = useState(false);
 
   // Fault injection console state
   const [scenarioId, setScenarioId] = useState<FaultScenarioId>("high_cpu");
@@ -241,36 +242,61 @@ export function SentinelConsole({
     setData(null);
   }
 
-  const runProbeAll = useCallback(async () => {
-    setProbingAll(true);
-    try {
-      const res = await fetch("/api/services/probe-all", { method: "POST" });
-      if (!res.ok) {
-        notify("error", "Live probe sweep failed.");
-        return;
+  const runProbeAll = useCallback(
+    async (silent = false) => {
+      setProbingAll(true);
+      try {
+        const res = await fetch("/api/services/probe-all", { method: "POST" });
+        if (!res.ok) {
+          if (!silent) notify("error", "Live probe sweep failed.");
+          return;
+        }
+        const json = (await res.json()) as {
+          probedCount: number;
+          results: Array<{ healthy: boolean }>;
+        };
+        const healthyCount = json.results.filter((r) => r.healthy).length;
+        if (!silent) {
+          notify(
+            healthyCount === json.probedCount ? "success" : "info",
+            `Probed ${json.probedCount} service(s): ${healthyCount} healthy.`,
+          );
+        }
+        await refreshDashboard();
+      } finally {
+        setProbingAll(false);
       }
-      const json = (await res.json()) as {
-        probedCount: number;
-        results: Array<{ healthy: boolean }>;
-      };
-      const healthyCount = json.results.filter((r) => r.healthy).length;
-      notify(
-        healthyCount === json.probedCount ? "success" : "info",
-        `Probed ${json.probedCount} service(s): ${healthyCount} healthy.`,
-      );
-      await refreshDashboard();
-    } finally {
-      setProbingAll(false);
-    }
-  }, [notify, refreshDashboard]);
+    },
+    [notify, refreshDashboard],
+  );
 
   useEffect(() => {
-    if (!authenticated || !autoProbe) return;
-    const timer = setInterval(() => {
-      void runProbeAll();
-    }, 30_000);
-    return () => clearInterval(timer);
-  }, [authenticated, autoProbe, runProbeAll]);
+    if (!authenticated) return;
+    if (liveStream) {
+      const timer = setInterval(() => {
+        void runProbeAll(true);
+      }, 5_000);
+      return () => clearInterval(timer);
+    }
+    if (autoProbe) {
+      const timer = setInterval(() => {
+        void runProbeAll(true);
+      }, 30_000);
+      return () => clearInterval(timer);
+    }
+  }, [authenticated, autoProbe, liveStream, runProbeAll]);
+
+  function toggleLiveStream() {
+    const next = !liveStream;
+    setLiveStream(next);
+    if (next) {
+      setRangeHours(0);
+      void runProbeAll(true);
+      notify("info", "Live 5s real-time streaming enabled — graph updates every 5 seconds.");
+    } else {
+      notify("info", "Live 5s streaming paused.");
+    }
+  }
 
   async function toggleAutoProbe() {
     const next = !autoProbe;
@@ -513,10 +539,12 @@ export function SentinelConsole({
                   onSelectIncident={(inc) => openIncidentDetail(inc.id)}
                   onNavigate={navigate}
                   onOpenConnect={() => setModal("connect")}
-                  onProbeAll={() => void runProbeAll()}
+                  onProbeAll={() => void runProbeAll(false)}
                   probingAll={probingAll}
                   autoProbe={autoProbe}
                   onToggleAutoProbe={() => void toggleAutoProbe()}
+                  liveStream={liveStream}
+                  onToggleLiveStream={toggleLiveStream}
                 />
               </>
             )}
@@ -530,7 +558,7 @@ export function SentinelConsole({
                 onNotify={notify}
                 onOpenIncident={openIncidentDetail}
                 onOpenConnect={() => setModal("connect")}
-                onProbeAll={() => void runProbeAll()}
+                onProbeAll={() => void runProbeAll(false)}
                 probingAll={probingAll}
               />
             )}

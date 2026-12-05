@@ -1689,6 +1689,20 @@ footer span {
 .spin {
   animation: sentinel-spin 1s linear infinite;
 }
+.pulse-dot {
+  animation: sentinel-pulse 1.2s ease-in-out infinite;
+}
+@keyframes sentinel-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(1.25);
+  }
+}
 @keyframes sentinel-spin {
   to {
     transform: rotate(360deg);

@@ -16,9 +16,13 @@ export async function GET(req: NextRequest) {
   }
 
   const { supabase, workspace, member } = session;
-  const hours = Number(req.nextUrl.searchParams.get("hours") ?? "6");
-  const windowHours = [1, 6, 24].includes(hours) ? hours : 6;
-  const metricCutoff = new Date(Date.now() - windowHours * 3600_000).toISOString();
+  const hoursParam = req.nextUrl.searchParams.get("hours") ?? "0";
+  const parsedHours = Number(hoursParam);
+  const isLiveStream = parsedHours === 0;
+  const windowHours = [1, 6, 24].includes(parsedHours) ? parsedHours : 1;
+  const metricCutoff = new Date(
+    Date.now() - (isLiveStream ? 30 * 60_000 : windowHours * 3600_000),
+  ).toISOString();
 
   const [
     { data: services },
@@ -103,12 +107,27 @@ export async function GET(req: NextRequest) {
 
   for (const m of metrics ?? []) {
     const dt = new Date(String(m.recorded_at));
-    // Round to 2-minute bucket for crisp readable chart series
-    dt.setUTCSeconds(0, 0);
-    dt.setUTCMinutes(Math.floor(dt.getUTCMinutes() / 2) * 2);
-    const key = dt.toISOString();
+    let key: string;
+    let label: string;
+    if (isLiveStream) {
+      // 5-second bucket so every real-time probe animates immediately across the chart
+      dt.setUTCMilliseconds(0);
+      dt.setUTCSeconds(Math.floor(dt.getUTCSeconds() / 5) * 5);
+      key = dt.toISOString();
+      label = dt.toISOString().slice(11, 19);
+    } else if (windowHours === 1) {
+      dt.setUTCMilliseconds(0);
+      dt.setUTCSeconds(Math.floor(dt.getUTCSeconds() / 15) * 15);
+      key = dt.toISOString();
+      label = dt.toISOString().slice(11, 19);
+    } else {
+      dt.setUTCSeconds(0, 0);
+      dt.setUTCMinutes(Math.floor(dt.getUTCMinutes() / 2) * 2);
+      key = dt.toISOString();
+      label = dt.toISOString().slice(11, 16);
+    }
     const cur = buckets.get(key) ?? {
-      time: dt.toISOString().slice(11, 16),
+      time: label,
       cpuSum: 0,
       memSum: 0,
       latSum: 0,

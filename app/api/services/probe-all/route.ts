@@ -14,7 +14,7 @@ export async function POST(req: NextRequest) {
     return safeErrorResponse(403, "Operator role required.", "FORBIDDEN");
   }
 
-  const rl = checkRateLimit(`probe-all:${session.user.id}`, 20, 60_000);
+  const rl = checkRateLimit(`probe-all:${session.user.id}`, 45, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(429, "Probe-all rate limit exceeded.", "RATE_LIMITED");
   }
