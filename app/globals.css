@@ -1069,6 +1069,9 @@ footer span {
   border-radius: 12px;
   box-shadow: 0 30px 100px #0008;
 }
+.modal-wide {
+  width: min(680px, calc(100vw - 28px));
+}
 .modal::backdrop {
   background: #07070cb8;
   backdrop-filter: blur(3px);

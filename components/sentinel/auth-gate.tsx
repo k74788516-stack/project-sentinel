@@ -79,7 +79,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
 
         <p className="muted">
           Row-level security enforced via Supabase Auth &amp; PostgreSQL. Sign in with an
-          operator account or launch the provisioned Lead SRE session.
+          existing account or provision a clean workspace for your own live website.
         </p>
 
         <button
@@ -174,7 +174,9 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
             </div>
           )}
           <button type="submit" className="secondary auth-submit" disabled={busy}>
-            {mode === "signin" ? "Sign in to Workspace" : "Create Isolated Workspace"}
+            {mode === "signin"
+              ? "Sign in to Workspace"
+              : "Create Clean Real-Only Workspace"}
           </button>
         </form>
 

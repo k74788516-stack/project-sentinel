@@ -18,6 +18,14 @@ import {
 } from "@/lib/sentinel/types";
 import { investigateIncidentWithGemini } from "@/lib/sentinel/ai-investigator";
 import { redactSensitiveText } from "@/lib/sentinel/security";
+import {
+  isPrivateOrReservedIp,
+  validateSafeExternalHttpsUrl,
+} from "@/lib/sentinel/ssrf-guard";
+import {
+  generateWorkspaceIngestKey,
+  hashIngestKey,
+} from "@/lib/sentinel/api-keys";
 
 const THRESHOLDS: AnomalyThresholds = {
   cpuWarningPct: 80,
@@ -262,5 +270,39 @@ describe("Evaluation Suite & Security Redaction", () => {
     const clean = redactSensitiveText(raw);
     expect(clean).not.toContain("abcdef1234567890");
     expect(clean).not.toContain("sbp_secret1234567890");
+  });
+
+  it("blocks private, loopback, metadata, and non-HTTPS URLs via SSRF guard", async () => {
+    expect(isPrivateOrReservedIp("127.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedIp("169.254.169.254")).toBe(true);
+    expect(isPrivateOrReservedIp("10.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedIp("8.8.8.8")).toBe(false);
+
+    const httpUrl = await validateSafeExternalHttpsUrl("http://example.com", {
+      skipDnsLookup: true,
+    });
+    expect(httpUrl.valid).toBe(false);
+
+    const localUrl = await validateSafeExternalHttpsUrl("https://localhost/api/health", {
+      skipDnsLookup: true,
+    });
+    expect(localUrl.valid).toBe(false);
+
+    const metaUrl = await validateSafeExternalHttpsUrl("https://169.254.169.254/latest", {
+      skipDnsLookup: true,
+    });
+    expect(metaUrl.valid).toBe(false);
+
+    const validHttps = await validateSafeExternalHttpsUrl(
+      "https://mycampusfix.vercel.app/api/health",
+      { skipDnsLookup: true },
+    );
+    expect(validHttps.valid).toBe(true);
+  });
+
+  it("generates prefixed ingest keys and deterministic SHA-256 hashes", () => {
+    const k = generateWorkspaceIngestKey();
+    expect(k.rawKey.startsWith("snt_live_")).toBe(true);
+    expect(k.keyHash).toBe(hashIngestKey(k.rawKey));
   });
 });

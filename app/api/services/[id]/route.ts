@@ -1,6 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { getWorkspaceSession } from "@/lib/supabase/server";
+import { validateSafeExternalHttpsUrl } from "@/lib/sentinel/ssrf-guard";
 import { isValidUuid, safeErrorResponse } from "@/lib/sentinel/security";
+
+const UpdateServiceSchema = z.object({
+  endpointUrl: z.string().trim().min(10).max(500).optional(),
+  recoveryWebhookUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .or(z.literal("")),
+});
 
 export async function GET(
   req: NextRequest,
@@ -63,4 +75,105 @@ export async function GET(
     logs: logs ?? [],
     dependencies: deps ?? [],
   });
+}
+
+export async function PATCH(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
+  const session = await getWorkspaceSession(req.headers.get("x-workspace-id"));
+  if (!session) {
+    return safeErrorResponse(401, "Authentication required.", "UNAUTHORIZED");
+  }
+  if (!session.canOperate) {
+    return safeErrorResponse(403, "Operator privileges required.", "FORBIDDEN");
+  }
+
+  const { id } = await context.params;
+  if (!isValidUuid(id)) {
+    return safeErrorResponse(400, "Invalid service id.", "VALIDATION_ERROR");
+  }
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return safeErrorResponse(400, "Invalid JSON payload.", "INVALID_JSON");
+  }
+
+  const parsed = UpdateServiceSchema.safeParse(body);
+  if (!parsed.success) {
+    return safeErrorResponse(400, "Invalid update fields.", "VALIDATION_ERROR");
+  }
+
+  const patch: Record<string, unknown> = {};
+  if (parsed.data.endpointUrl) {
+    const check = await validateSafeExternalHttpsUrl(parsed.data.endpointUrl);
+    if (!check.valid) return safeErrorResponse(400, check.reason, "INVALID_URL");
+    patch.endpoint_url = check.url.toString();
+  }
+  if (parsed.data.recoveryWebhookUrl !== undefined) {
+    if (!parsed.data.recoveryWebhookUrl) {
+      patch.recovery_webhook_url = null;
+    } else {
+      const check = await validateSafeExternalHttpsUrl(
+        parsed.data.recoveryWebhookUrl,
+      );
+      if (!check.valid) return safeErrorResponse(400, check.reason, "INVALID_URL");
+      patch.recovery_webhook_url = check.url.toString();
+    }
+  }
+
+  const { data, error } = await session.supabase
+    .from("monitored_services")
+    .update(patch)
+    .eq("workspace_id", session.workspace.id)
+    .eq("id", id)
+    .select("*")
+    .maybeSingle();
+
+  if (error || !data) {
+    return safeErrorResponse(404, "Service not found.", "NOT_FOUND");
+  }
+
+  return NextResponse.json({ ok: true, service: data });
+}
+
+export async function DELETE(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
+  const session = await getWorkspaceSession(req.headers.get("x-workspace-id"));
+  if (!session) {
+    return safeErrorResponse(401, "Authentication required.", "UNAUTHORIZED");
+  }
+  if (!session.canOperate) {
+    return safeErrorResponse(403, "Operator privileges required.", "FORBIDDEN");
+  }
+
+  const { id } = await context.params;
+  if (!isValidUuid(id)) {
+    return safeErrorResponse(400, "Invalid service id.", "VALIDATION_ERROR");
+  }
+
+  const { error } = await session.supabase
+    .from("monitored_services")
+    .delete()
+    .eq("workspace_id", session.workspace.id)
+    .eq("id", id);
+
+  if (error) {
+    return safeErrorResponse(500, "Failed to delete service.", "DB_ERROR");
+  }
+
+  await session.supabase.from("audit_logs").insert({
+    workspace_id: session.workspace.id,
+    actor_id: session.member.user_id,
+    actor_name: session.member.display_name,
+    event_type: "SERVICE_DISCONNECTED",
+    summary: `Disconnected service ${id} from workspace monitoring.`,
+    details: { service_id: id },
+  });
+
+  return NextResponse.json({ ok: true });
 }

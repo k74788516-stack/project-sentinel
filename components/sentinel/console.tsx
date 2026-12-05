@@ -9,9 +9,11 @@ import {
   RotateCcw,
   Search,
   Zap,
+  Globe,
 } from "lucide-react";
 import { Terrain } from "@/components/terrain";
 import { AuthGate } from "./auth-gate";
+import { ConnectWebsiteModal } from "./connect-website-modal";
 import { Sidebar, Topbar } from "./shell";
 import { OverviewView, type DashboardPayload } from "./overview-view";
 import { ServicesView } from "./services-view";
@@ -80,11 +82,13 @@ export function SentinelConsole({
   const [selectedIncidentId, setSelectedIncidentId] = useState<string>("");
   const [incidentDetailOpen, setIncidentDetailOpen] = useState(false);
 
-  const [modal, setModal] = useState<"" | "search" | "notifications" | "inject">(
-    "",
-  );
+  const [modal, setModal] = useState<
+    "" | "search" | "notifications" | "inject" | "connect"
+  >("");
   const [searchQuery, setSearchQuery] = useState("");
   const [toast, setToast] = useState<ToastNotice | null>(null);
+  const [probingAll, setProbingAll] = useState(false);
+  const [autoProbe, setAutoProbe] = useState(false);
 
   // Fault injection console state
   const [scenarioId, setScenarioId] = useState<FaultScenarioId>("high_cpu");
@@ -234,6 +238,37 @@ export function SentinelConsole({
     setAuthenticated(false);
     setData(null);
   }
+
+  const runProbeAll = useCallback(async () => {
+    setProbingAll(true);
+    try {
+      const res = await fetch("/api/services/probe-all", { method: "POST" });
+      if (!res.ok) {
+        notify("error", "Live probe sweep failed.");
+        return;
+      }
+      const json = (await res.json()) as {
+        probedCount: number;
+        results: Array<{ healthy: boolean }>;
+      };
+      const healthyCount = json.results.filter((r) => r.healthy).length;
+      notify(
+        healthyCount === json.probedCount ? "success" : "info",
+        `Probed ${json.probedCount} service(s): ${healthyCount} healthy.`,
+      );
+      await refreshDashboard();
+    } finally {
+      setProbingAll(false);
+    }
+  }, [notify, refreshDashboard]);
+
+  useEffect(() => {
+    if (!authenticated || !autoProbe) return;
+    const timer = setInterval(() => {
+      void runProbeAll();
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [authenticated, autoProbe, runProbeAll]);
 
   async function runFaultInjection(e: React.FormEvent) {
     e.preventDefault();
@@ -410,6 +445,14 @@ export function SentinelConsole({
                   <button
                     type="button"
                     className="secondary"
+                    onClick={() => setModal("connect")}
+                  >
+                    <Globe size={13} />
+                    Connect Website
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
                     disabled={resetting}
                     onClick={() => void restoreBaseline()}
                   >
@@ -449,6 +492,11 @@ export function SentinelConsole({
                   }}
                   onSelectIncident={(inc) => openIncidentDetail(inc.id)}
                   onNavigate={navigate}
+                  onOpenConnect={() => setModal("connect")}
+                  onProbeAll={() => void runProbeAll()}
+                  probingAll={probingAll}
+                  autoProbe={autoProbe}
+                  onToggleAutoProbe={() => setAutoProbe((v) => !v)}
                 />
               </>
             )}
@@ -461,6 +509,9 @@ export function SentinelConsole({
                 onRefreshDashboard={() => refreshDashboard()}
                 onNotify={notify}
                 onOpenIncident={openIncidentDetail}
+                onOpenConnect={() => setModal("connect")}
+                onProbeAll={() => void runProbeAll()}
+                probingAll={probingAll}
               />
             )}
 
@@ -545,6 +596,17 @@ export function SentinelConsole({
       </div>
 
       {/* Global Modals */}
+      {modal === "connect" && (
+        <ConnectWebsiteModal
+          onClose={() => setModal("")}
+          onConnected={async (svcId) => {
+            setSelectedServiceId(svcId);
+            await refreshDashboard();
+          }}
+          onNotify={notify}
+        />
+      )}
+
       {modal === "inject" && (
         <Modal
           title="Chaos & Fault Injection Engine"

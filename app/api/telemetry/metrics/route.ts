@@ -4,6 +4,7 @@ import {
   createAdminSupabaseClient,
   getWorkspaceSession,
 } from "@/lib/supabase/server";
+import { resolveWorkspaceByIngestToken } from "@/lib/sentinel/api-keys";
 import { ingestServiceTelemetry } from "@/lib/sentinel/telemetry-ingest";
 import { checkRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
@@ -19,7 +20,7 @@ const BatchMetricsSchema = z.object({
         cpu_pct: z.number().min(0).max(100),
         memory_pct: z.number().min(0).max(100),
         error_rate_pct: z.number().min(0).max(100),
-        throughput_rps: z.number().min(0).max(1_000_000).default(100),
+        throughput_rps: z.number().min(0).max(1_000_000).default(0),
         service_status: z
           .enum(["healthy", "degraded", "unhealthy", "recovering"])
           .optional(),
@@ -29,6 +30,16 @@ const BatchMetricsSchema = z.object({
     .min(1)
     .max(50),
 });
+
+function extractIngestToken(req: NextRequest): string | null {
+  const headerToken = req.headers.get("x-sentinel-ingest-token")?.trim();
+  if (headerToken) return headerToken;
+  const authHeader = req.headers.get("authorization")?.trim();
+  if (authHeader?.toLowerCase().startsWith("bearer ")) {
+    return authHeader.slice(7).trim();
+  }
+  return null;
+}
 
 export async function POST(req: NextRequest) {
   const clientIp = req.headers.get("x-forwarded-for") ?? "local";
@@ -53,32 +64,28 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const ingestHeader = req.headers.get("x-sentinel-ingest-token");
-  const expectedToken = process.env.SENTINEL_INGEST_TOKEN;
-  const isTokenAuthed = Boolean(
-    expectedToken && ingestHeader && ingestHeader === expectedToken,
-  );
-
+  const rawToken = extractIngestToken(req);
   let supabase;
   let workspace: WorkspaceConfig;
-  let actorName = "Telemetry Webhook";
+  let actorName = "External App Telemetry";
 
-  if (isTokenAuthed) {
-    supabase = createAdminSupabaseClient();
-    const wsSlug = parsed.data.workspaceSlug || "platform-ops";
-    const { data: ws } = await supabase
-      .from("workspaces")
-      .select("*")
-      .eq("slug", wsSlug)
-      .maybeSingle();
-    if (!ws) {
-      return safeErrorResponse(404, "Target workspace not found.", "NOT_FOUND");
+  if (rawToken) {
+    const admin = createAdminSupabaseClient();
+    const resolved = await resolveWorkspaceByIngestToken(
+      admin,
+      rawToken,
+      parsed.data.workspaceSlug,
+    );
+    if (!resolved) {
+      return safeErrorResponse(401, "Invalid or revoked telemetry API key.", "UNAUTHORIZED");
     }
-    workspace = ws as WorkspaceConfig;
+    supabase = admin;
+    workspace = resolved.workspace;
+    actorName = resolved.keyLabel;
   } else {
     const session = await getWorkspaceSession(req.headers.get("x-workspace-id"));
     if (!session) {
-      return safeErrorResponse(401, "Authentication or ingest token required.", "UNAUTHORIZED");
+      return safeErrorResponse(401, "Authentication or workspace API key required.", "UNAUTHORIZED");
     }
     if (!session.canOperate) {
       return safeErrorResponse(403, "Operator role required.", "FORBIDDEN");
@@ -96,19 +103,29 @@ export async function POST(req: NextRequest) {
     .maybeSingle();
 
   if (!serviceRow) {
-    return safeErrorResponse(404, "Target service not found.", "NOT_FOUND");
+    return safeErrorResponse(
+      404,
+      `Service "${parsed.data.serviceSlug}" not found in workspace "${workspace.slug}". Connect the service in Sentinel first.`,
+      "NOT_FOUND",
+    );
   }
 
   const result = await ingestServiceTelemetry({
     supabase,
     workspace,
     service: serviceRow as MonitoredService,
-    samples: parsed.data.samples.map((s) => ({ ...s, source: "telemetry_api" })),
+    samples: parsed.data.samples.map((s) => ({
+      ...s,
+      source: "telemetry_api",
+      mark_runtime_telemetry: true,
+    })),
     actorName,
   });
 
   return NextResponse.json({
     ok: true,
+    workspace: workspace.slug,
+    serviceSlug: parsed.data.serviceSlug,
     ...result,
   });
 }

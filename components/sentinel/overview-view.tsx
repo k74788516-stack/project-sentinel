@@ -15,6 +15,8 @@ import {
   ArrowUpRight,
   Sparkles,
   History,
+  Globe,
+  RefreshCw,
 } from "lucide-react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts";
 import { ChartContainer, ChartTooltipContent } from "@/components/ui/chart";
@@ -131,6 +133,11 @@ export function OverviewView({
   onSelectService,
   onSelectIncident,
   onNavigate,
+  onOpenConnect,
+  onProbeAll,
+  probingAll,
+  autoProbe,
+  onToggleAutoProbe,
 }: {
   data: DashboardPayload;
   rangeHours: number;
@@ -138,6 +145,11 @@ export function OverviewView({
   onSelectService: (s: MonitoredService) => void;
   onSelectIncident: (inc: IncidentRecord) => void;
   onNavigate: (p: SentinelPage) => void;
+  onOpenConnect: () => void;
+  onProbeAll: () => void;
+  probingAll: boolean;
+  autoProbe: boolean;
+  onToggleAutoProbe: () => void;
 }) {
   const [tab, setTab] = useState(0);
   const chartId = useId().replace(/:/g, "");
@@ -213,6 +225,21 @@ export function OverviewView({
 
   return (
     <div className="stack">
+      {data.services.length === 0 && (
+        <section className="panel content-card">
+          <div className="eyebrow">REAL-ONLY WORKSPACE READY</div>
+          <h2>Connect your first website or microservice</h2>
+          <p>
+            This workspace has zero sample services or synthetic data. Register any
+            HTTPS website URL (such as a Next.js + Vercel deployment) to collect live
+            round-trip latency, HTTP availability, and optional push runtime metrics.
+          </p>
+          <button type="button" className="primary" onClick={onOpenConnect}>
+            <Globe size={14} /> Connect Website / Service
+          </button>
+        </section>
+      )}
+
       {/* 6 KPI Cards */}
       <div className="stats">
         {kpiCards.map((k, idx) => {
@@ -358,38 +385,72 @@ export function OverviewView({
               <Radio />
               <h2>Infrastructure Health</h2>
             </div>
-            <button
-              type="button"
-              className="text-btn"
-              onClick={() => onNavigate("Services")}
-            >
-              Fleet <ArrowUpRight size={14} />
-            </button>
-          </div>
-          <div className="services">
-            {data.services.map((s) => (
+            <div className="inline">
               <button
                 type="button"
-                className="service-row"
-                key={s.id}
-                onClick={() => onSelectService(s)}
+                className="text-btn"
+                disabled={probingAll || data.services.length === 0}
+                onClick={onProbeAll}
+                title="Probe all connected services right now"
               >
-                <i
-                  className={`status-dot ${
-                    s.status === "healthy"
-                      ? "green"
-                      : s.status === "unhealthy"
-                        ? "red"
-                        : s.status === "recovering"
-                          ? "teal"
-                          : "amber"
-                  }`}
-                />
-                <span className="service-name-col">{s.name}</span>
-                <small>{Math.round(s.cpu_pct)}% CPU</small>
-                <small>{Math.round(s.latency_ms)} ms</small>
+                <RefreshCw size={12} className={probingAll ? "spin" : ""} />
+                Probe
               </button>
-            ))}
+              <button
+                type="button"
+                className={`text-btn ${autoProbe ? "green" : ""}`}
+                onClick={onToggleAutoProbe}
+                title="Toggle 30-second live HTTPS polling"
+              >
+                {autoProbe ? "Auto 30s ON" : "Auto 30s"}
+              </button>
+              <button
+                type="button"
+                className="text-btn"
+                onClick={() => onNavigate("Services")}
+              >
+                Fleet <ArrowUpRight size={14} />
+              </button>
+            </div>
+          </div>
+          <div className="services">
+            {data.services.map((s) => {
+              const probeOnly =
+                s.telemetry_mode === "external_probe" &&
+                !s.metadata?.runtime_telemetry;
+              return (
+                <button
+                  type="button"
+                  className="service-row"
+                  key={s.id}
+                  onClick={() => onSelectService(s)}
+                >
+                  <i
+                    className={`status-dot ${
+                      s.status === "healthy"
+                        ? "green"
+                        : s.status === "unhealthy"
+                          ? "red"
+                          : s.status === "recovering"
+                            ? "teal"
+                            : "amber"
+                    }`}
+                  />
+                  <span className="service-name-col">{s.name}</span>
+                  <small>
+                    {probeOnly
+                      ? s.last_http_status
+                        ? `HTTP ${s.last_http_status}`
+                        : "HTTP probe"
+                      : `${Math.round(s.cpu_pct)}% CPU`}
+                  </small>
+                  <small>{Math.round(s.latency_ms)} ms</small>
+                </button>
+              );
+            })}
+            {data.services.length === 0 && (
+              <p className="empty">No services registered yet.</p>
+            )}
           </div>
           <div className="service-foot">
             <i className="status-dot green" /> {data.kpis.healthyServices} healthy

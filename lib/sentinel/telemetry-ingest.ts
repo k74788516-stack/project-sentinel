@@ -10,6 +10,8 @@ import type { MonitoredService, WorkspaceConfig } from "./types";
 export interface IngestSamplePayload extends TelemetrySampleInput {
   recorded_at?: string;
   source?: "probe" | "telemetry_api" | "fault_injection" | "verification";
+  http_status?: number;
+  mark_runtime_telemetry?: boolean;
 }
 
 export async function ingestServiceTelemetry(params: {
@@ -28,14 +30,14 @@ export async function ingestServiceTelemetry(params: {
     errorRateWarningPct: Number(workspace.error_rate_warning_threshold),
   };
 
-  // Load recent baseline samples for rolling statistical evaluation
+  // Load recent baseline samples for rolling statistical evaluation & real availability calculation
   const { data: historyRows } = await supabase
     .from("metric_samples")
     .select("latency_ms, cpu_pct, memory_pct, error_rate_pct, throughput_rps, is_anomalous")
     .eq("workspace_id", workspace.id)
     .eq("service_id", service.id)
     .order("recorded_at", { ascending: false })
-    .limit(20);
+    .limit(25);
 
   const historyChronological = [...(historyRows ?? [])].reverse();
   const baselineWindow: TelemetrySampleInput[] = historyChronological.map((r) => ({
@@ -54,6 +56,9 @@ export async function ingestServiceTelemetry(params: {
       break;
     }
   }
+
+  let totalHealthySamples = historyChronological.filter((r) => !r.is_anomalous).length;
+  let totalSampleCount = historyChronological.length;
 
   let latestResult = null;
   let lastCorrelatedIncident: {
@@ -75,6 +80,11 @@ export async function ingestServiceTelemetry(params: {
     });
 
     consecutiveAnomalies = evaluation.isAnomalous ? consecutiveAnomalies + 1 : 0;
+    totalSampleCount += 1;
+    if (item.service_status !== "unhealthy" && item.error_rate_pct < 50) {
+      totalHealthySamples += 1;
+    }
+
     baselineWindow.push(item);
     if (baselineWindow.length > 25) {
       baselineWindow.shift();
@@ -118,15 +128,24 @@ export async function ingestServiceTelemetry(params: {
     }
   }
 
-  // Update current snapshot on monitored_services from last sample
+  // Update current snapshot on monitored_services from last sample & real sample availability
   const lastSample = samples[samples.length - 1];
   if (lastSample && latestResult) {
-    const nextAvailability =
-      latestResult.recommendedServiceStatus === "unhealthy"
-        ? 94.5
-        : latestResult.recommendedServiceStatus === "degraded"
-          ? 99.12
-          : Math.min(99.99, Math.max(service.availability, 99.94));
+    const computedAvailability =
+      totalSampleCount > 0
+        ? Number(((totalHealthySamples / totalSampleCount) * 100).toFixed(2))
+        : 100;
+
+    const nextTelemetryMode =
+      lastSample.mark_runtime_telemetry
+        ? service.telemetry_mode === "external_probe" || service.telemetry_mode === "hybrid"
+          ? "hybrid"
+          : "external_push"
+        : service.telemetry_mode;
+
+    const nextMeta = lastSample.mark_runtime_telemetry
+      ? { ...service.metadata, runtime_telemetry: true }
+      : service.metadata;
 
     await supabase
       .from("monitored_services")
@@ -137,7 +156,12 @@ export async function ingestServiceTelemetry(params: {
         error_rate_pct: lastSample.error_rate_pct,
         throughput_rps: lastSample.throughput_rps,
         status: latestResult.recommendedServiceStatus,
-        availability: nextAvailability,
+        availability: computedAvailability,
+        ...(typeof lastSample.http_status === "number"
+          ? { last_http_status: lastSample.http_status }
+          : {}),
+        ...(nextTelemetryMode ? { telemetry_mode: nextTelemetryMode } : {}),
+        metadata: nextMeta,
         last_checked_at: new Date().toISOString(),
       })
       .eq("id", service.id);

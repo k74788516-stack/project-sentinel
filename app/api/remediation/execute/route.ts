@@ -5,6 +5,7 @@ import {
   applyControlledRemediationEffect,
   validateActionAllowlist,
 } from "@/lib/sentinel/remediation-registry";
+import { validateSafeExternalHttpsUrl } from "@/lib/sentinel/ssrf-guard";
 import { checkRateLimit } from "@/lib/sentinel/rate-limit";
 import { isValidUuid, safeErrorResponse } from "@/lib/sentinel/security";
 import type { MonitoredService, RemediationActionId } from "@/lib/sentinel/types";
@@ -123,9 +124,71 @@ export async function POST(req: NextRequest) {
     run.action_id as RemediationActionId,
   );
 
+  // If external customer service has an SSRF-validated Recovery Webhook / Vercel Deploy Hook, dispatch it!
+  let webhookReport: {
+    dispatched: boolean;
+    httpStatus?: number;
+    error?: string;
+  } = { dispatched: false };
+
+  let effectiveSummary = actionSummary;
+
+  if (service.recovery_webhook_url) {
+    const hookCheck = await validateSafeExternalHttpsUrl(
+      service.recovery_webhook_url,
+    );
+    if (hookCheck.valid) {
+      try {
+        const hookRes = await fetch(hookCheck.url.toString(), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": "ProjectSentinel-RemediationRunner/1.0",
+            "X-Sentinel-Event": "remediation.execute",
+            "X-Sentinel-Action": run.action_id,
+            "X-Sentinel-Incident": run.incident_id,
+          },
+          body: JSON.stringify({
+            source: "project-sentinel",
+            event: "remediation.execute",
+            action_id: run.action_id,
+            incident_id: run.incident_id,
+            remediation_run_id: run.id,
+            service_slug: service.slug,
+            service_name: service.name,
+            approved_by: member.email,
+            timestamp: new Date().toISOString(),
+          }),
+          signal: AbortSignal.timeout(7000),
+        });
+        await hookRes.body?.cancel().catch(() => {});
+        webhookReport = { dispatched: true, httpStatus: hookRes.status };
+        effectiveSummary = `${actionSummary} Dispatched recovery webhook (HTTP ${hookRes.status}).`;
+      } catch (err) {
+        webhookReport = {
+          dispatched: true,
+          error: err instanceof Error ? err.message : "Webhook timeout",
+        };
+        effectiveSummary = `${actionSummary} Webhook dispatch encountered error (${webhookReport.error}).`;
+      }
+    }
+  }
+
+  // For external probe-only services, preserve real runtime flag (do not overwrite CPU/mem with synthetic values)
+  const isExternalOnly =
+    service.telemetry_mode === "external_probe" &&
+    !service.metadata?.runtime_telemetry;
+
+  const finalPatch = isExternalOnly
+    ? {
+        status: "recovering" as const,
+        last_checked_at: new Date().toISOString(),
+      }
+    : patch;
+
   await supabase
     .from("monitored_services")
-    .update(patch)
+    .update(finalPatch)
     .eq("id", service.id);
 
   const nowIso = new Date().toISOString();
@@ -135,10 +198,14 @@ export async function POST(req: NextRequest) {
     service_id: service.id,
     incident_id: run.incident_id,
     level: "INFO",
-    message: actionSummary,
+    message: effectiveSummary,
     request_id: `rem-${Date.now().toString(36)}`,
     trace_id: `tr-rem-${run.id.slice(0, 8)}`,
-    metadata: { action_id: run.action_id, actor: member.display_name },
+    metadata: {
+      action_id: run.action_id,
+      actor: member.display_name,
+      webhook: webhookReport,
+    },
     logged_at: nowIso,
   });
 
@@ -162,9 +229,10 @@ export async function POST(req: NextRequest) {
     actor_id: member.user_id,
     actor_name: member.display_name,
     event_type: "REMEDIATION_EXECUTED",
-    summary: actionSummary,
+    summary: effectiveSummary,
     details: {
       action_id: run.action_id,
+      webhook: webhookReport,
       before_metrics: {
         latency_ms: service.latency_ms,
         cpu_pct: service.cpu_pct,
@@ -178,7 +246,8 @@ export async function POST(req: NextRequest) {
     ok: true,
     remediation_run_id: run.id,
     action_id: run.action_id,
-    summary: actionSummary,
+    summary: effectiveSummary,
+    webhook: webhookReport,
     next_step: "verify",
   });
 }

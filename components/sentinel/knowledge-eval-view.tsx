@@ -10,6 +10,10 @@ import {
   ShieldCheck,
   RotateCcw,
   Lock,
+  KeyRound,
+  Trash2,
+  Copy,
+  Check,
 } from "lucide-react";
 import { StatusPill, formatShortDateTime } from "./ui-helpers";
 import type { DashboardPayload } from "./overview-view";
@@ -326,6 +330,103 @@ export function SettingsView({
   );
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [clearingSamples, setClearingSamples] = useState(false);
+  const [apiKeys, setApiKeys] = useState<
+    Array<{
+      id: string;
+      label: string;
+      key_prefix: string;
+      last_used_at: string | null;
+      created_at: string;
+    }>
+  >([]);
+  const [newKeyLabel, setNewKeyLabel] = useState("MyCampusFix Production Key");
+  const [revealedKey, setRevealedKey] = useState("");
+  const [copiedKey, setCopiedKey] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const res = await fetch("/api/workspace/api-keys");
+      if (active && res.ok) {
+        const json = (await res.json()) as { keys: typeof apiKeys };
+        if (active) setApiKeys(json.keys || []);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function createApiKey() {
+    const res = await fetch("/api/workspace/api-keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label: newKeyLabel }),
+    });
+    const json = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      key?: {
+        id: string;
+        label: string;
+        key_prefix: string;
+        created_at: string;
+        rawKey: string;
+      };
+    };
+    if (!res.ok || !json.key) {
+      onNotify("error", json.error || "Failed to generate API key.");
+      return;
+    }
+    setRevealedKey(json.key.rawKey);
+    setApiKeys((prev) => [
+      {
+        id: json.key!.id,
+        label: json.key!.label,
+        key_prefix: json.key!.key_prefix,
+        last_used_at: null,
+        created_at: json.key!.created_at,
+      },
+      ...prev,
+    ]);
+    onNotify("success", "Generated new workspace ingest API key.");
+  }
+
+  async function revokeApiKey(id: string) {
+    const res = await fetch(`/api/workspace/api-keys?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    if (res.ok) {
+      setApiKeys((prev) => prev.filter((k) => k.id !== id));
+      onNotify("info", "API key revoked.");
+    }
+  }
+
+  async function clearSampleData() {
+    setClearingSamples(true);
+    try {
+      const res = await fetch("/api/workspace/clear-samples", {
+        method: "POST",
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        removedServices?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        onNotify("error", json.error || "Failed to clear sample data.");
+        return;
+      }
+      onNotify(
+        "success",
+        `Removed ${json.removedServices ?? 0} seeded sample service(s). Workspace now shows only real connected websites.`,
+      );
+      await onRefreshDashboard();
+    } finally {
+      setClearingSamples(false);
+    }
+  }
 
   async function saveSettings(e: React.FormEvent) {
     e.preventDefault();
@@ -472,11 +573,22 @@ export function SettingsView({
               <button
                 type="button"
                 className="secondary"
+                disabled={clearingSamples}
+                onClick={clearSampleData}
+              >
+                <Trash2 size={14} />
+                {clearingSamples
+                  ? "Clearing…"
+                  : "Clear Sample Data (Real-Only Mode)"}
+              </button>
+              <button
+                type="button"
+                className="secondary"
                 disabled={resetting}
                 onClick={restoreBaseline}
               >
                 <RotateCcw size={14} />
-                {resetting ? "Restoring…" : "Restore Operational Baseline"}
+                {resetting ? "Restoring…" : "Load Sample Fault-Test Fleet"}
               </button>
             </div>
           </form>
@@ -504,20 +616,82 @@ export function SettingsView({
             <div className="notice">
               <ShieldCheck size={16} className="green" />
               <span>
-                Zero privileged credentials are exposed to the browser. Gemini API calls,
-                remediation allowlist validation, and approval enforcement execute
-                exclusively on the Next.js server.
+                Zero privileged credentials are exposed to the browser. Workspace
+                ingest keys are stored strictly as SHA-256 hashes.
               </span>
             </div>
+
+            <div className="inline full-width">
+              <input
+                style={{ flex: 1, minWidth: 220 }}
+                aria-label="API Key Label"
+                value={newKeyLabel}
+                onChange={(e) => setNewKeyLabel(e.target.value)}
+              />
+              <button type="button" className="primary" onClick={() => void createApiKey()}>
+                <KeyRound size={14} /> Generate Workspace Ingest Key
+              </button>
+            </div>
+
+            {revealedKey && (
+              <div className="code full-width">
+                <div className="panel-head full-width">
+                  <strong className="purple">
+                    New API Key (save now — never displayed again):
+                  </strong>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(revealedKey);
+                      setCopiedKey(true);
+                      setTimeout(() => setCopiedKey(false), 2000);
+                    }}
+                  >
+                    {copiedKey ? <Check size={13} /> : <Copy size={13} />}
+                    {copiedKey ? "Copied" : "Copy"}
+                  </button>
+                </div>
+                <p className="mono" style={{ wordBreak: "break-all" }}>
+                  {revealedKey}
+                </p>
+              </div>
+            )}
+
+            <div className="stack full-width">
+              <strong>Active Workspace Keys ({apiKeys.length})</strong>
+              {apiKeys.map((k) => (
+                <div className="code row-between full-width" key={k.id}>
+                  <span>
+                    <strong>{k.label}</strong> ·{" "}
+                    <span className="mono">{k.key_prefix}…</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => void revokeApiKey(k.id)}
+                  >
+                    Revoke
+                  </button>
+                </div>
+              ))}
+              {!apiKeys.length && (
+                <p className="muted">
+                  No workspace ingest keys generated yet. Generate one above or
+                  connect a website in Services.
+                </p>
+              )}
+            </div>
+
             <div className="code full-width">
               <div className="inline">
                 <Lock size={13} />
-                <strong>External Telemetry Ingestion Endpoint</strong>
+                <strong>External Telemetry Ingestion Endpoints</strong>
               </div>
               <p className="mono">
-                POST /api/telemetry/metrics (Header: x-sentinel-ingest-token)
+                POST /api/telemetry/metrics (Header: x-sentinel-ingest-token: snt_live_...)
                 <br />
-                POST /api/telemetry/logs (Header: x-sentinel-ingest-token)
+                POST /api/telemetry/logs (Header: x-sentinel-ingest-token: snt_live_...)
               </p>
             </div>
           </div>

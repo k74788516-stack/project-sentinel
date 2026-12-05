@@ -85,6 +85,9 @@ export interface MonitoredService {
   name: string;
   tier: string;
   endpoint_url: string | null;
+  recovery_webhook_url?: string | null;
+  telemetry_mode?: "external_probe" | "external_push" | "hybrid" | "seed";
+  last_http_status?: number | null;
   status: ServiceStatus;
   availability: number;
   latency_ms: number;

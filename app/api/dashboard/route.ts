@@ -190,9 +190,11 @@ export async function GET(req: NextRequest) {
 
   const aiOperationsSummary = {
     health_status:
-      degradedServices.length === 0
-        ? "All monitored services are operating within SLO baselines."
-        : `${degradedServices.length} service(s) experiencing operational degradation (${degradedServices.map((s) => s.name).join(", ")}).`,
+      serviceList.length === 0
+        ? "No monitored services registered yet. Connect a website URL in Services to begin real-time probing."
+        : degradedServices.length === 0
+          ? "All monitored services are operating within SLO baselines."
+          : `${degradedServices.length} service(s) experiencing operational degradation (${degradedServices.map((s) => s.name).join(", ")}).`,
     most_critical_incident: mostCriticalActive
       ? `${mostCriticalActive.incident_code}: ${mostCriticalActive.title} (${mostCriticalActive.status.replace(/_/g, " ")})`
       : "No active critical incidents.",
@@ -202,7 +204,9 @@ export async function GET(req: NextRequest) {
     operational_risk:
       activeIncidents.length > 0
         ? `Pending remediation review on ${activeIncidents.length} open incident(s); monitor downstream dependencies.`
-        : "Low operational risk; baseline error rates and tail latency remain nominal.",
+        : serviceList.length === 0
+          ? "Connect your production HTTPS endpoint to establish baseline SLO measurements."
+          : "Low operational risk; baseline error rates and tail latency remain nominal.",
   };
 
   return NextResponse.json({

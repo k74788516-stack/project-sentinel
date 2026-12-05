@@ -20,6 +20,7 @@ const AuthRequestSchema = z.discriminatedUnion("mode", [
     password: z.string().min(8).max(128),
     displayName: z.string().trim().min(2).max(48),
     workspaceName: z.string().trim().min(2).max(48).optional(),
+    includeSampleData: z.boolean().optional().default(false),
   }),
   z.object({
     mode: z.literal("operator_sso"),
@@ -184,10 +185,21 @@ export async function POST(req: NextRequest) {
       role: "admin",
     });
 
-    await admin.rpc("seed_workspace_baseline", {
-      p_workspace_id: ws.id,
-      p_operator_name: data.displayName,
-    });
+    if (data.includeSampleData) {
+      await admin.rpc("seed_workspace_baseline", {
+        p_workspace_id: ws.id,
+        p_operator_name: data.displayName,
+      });
+    } else {
+      await admin.from("audit_logs").insert({
+        workspace_id: ws.id,
+        actor_id: createdUser.user.id,
+        actor_name: data.displayName,
+        event_type: "WORKSPACE_CREATED",
+        summary: `Created isolated production workspace "${wsName}" (ready for live website onboarding).`,
+        details: { workspace_slug: wsSlug },
+      });
+    }
 
     // Establish cookie-backed SSR session for the new operator
     await supabase.auth.signInWithPassword({

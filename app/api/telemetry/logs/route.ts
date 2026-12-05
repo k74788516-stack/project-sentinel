@@ -4,6 +4,7 @@ import {
   createAdminSupabaseClient,
   getWorkspaceSession,
 } from "@/lib/supabase/server";
+import { resolveWorkspaceByIngestToken } from "@/lib/sentinel/api-keys";
 import { redactSensitiveText, safeErrorResponse } from "@/lib/sentinel/security";
 import { checkRateLimit } from "@/lib/sentinel/rate-limit";
 
@@ -23,6 +24,16 @@ const BatchLogsSchema = z.object({
     .min(1)
     .max(50),
 });
+
+function extractIngestToken(req: NextRequest): string | null {
+  const headerToken = req.headers.get("x-sentinel-ingest-token")?.trim();
+  if (headerToken) return headerToken;
+  const authHeader = req.headers.get("authorization")?.trim();
+  if (authHeader?.toLowerCase().startsWith("bearer ")) {
+    return authHeader.slice(7).trim();
+  }
+  return null;
+}
 
 export async function GET(req: NextRequest) {
   const session = await getWorkspaceSession(req.headers.get("x-workspace-id"));
@@ -107,24 +118,22 @@ export async function POST(req: NextRequest) {
     return safeErrorResponse(400, "Invalid log payload.", "VALIDATION_ERROR");
   }
 
-  const ingestHeader = req.headers.get("x-sentinel-ingest-token");
-  const expectedToken = process.env.SENTINEL_INGEST_TOKEN;
-  const isTokenAuthed = Boolean(expectedToken && ingestHeader === expectedToken);
-
+  const rawToken = extractIngestToken(req);
   let supabase;
   let workspaceId: string;
 
-  if (isTokenAuthed) {
-    supabase = createAdminSupabaseClient();
-    const { data: ws } = await supabase
-      .from("workspaces")
-      .select("id")
-      .eq("slug", parsed.data.workspaceSlug || "platform-ops")
-      .maybeSingle();
-    if (!ws) {
-      return safeErrorResponse(404, "Workspace not found.", "NOT_FOUND");
+  if (rawToken) {
+    const admin = createAdminSupabaseClient();
+    const resolved = await resolveWorkspaceByIngestToken(
+      admin,
+      rawToken,
+      parsed.data.workspaceSlug,
+    );
+    if (!resolved) {
+      return safeErrorResponse(401, "Invalid or revoked telemetry API key.", "UNAUTHORIZED");
     }
-    workspaceId = String(ws.id);
+    supabase = admin;
+    workspaceId = resolved.workspace.id;
   } else {
     const session = await getWorkspaceSession(req.headers.get("x-workspace-id"));
     if (!session) {
@@ -145,7 +154,11 @@ export async function POST(req: NextRequest) {
     .maybeSingle();
 
   if (!svc) {
-    return safeErrorResponse(404, "Target service not found.", "NOT_FOUND");
+    return safeErrorResponse(
+      404,
+      `Target service "${parsed.data.serviceSlug}" not found in workspace.`,
+      "NOT_FOUND",
+    );
   }
 
   const rowsToInsert = parsed.data.entries.map((entry, idx) => ({

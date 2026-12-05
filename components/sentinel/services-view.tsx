@@ -10,6 +10,8 @@ import {
   RefreshCw,
   GitBranch,
   Server,
+  Globe,
+  Trash2,
 } from "lucide-react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts";
 import { ChartContainer, ChartTooltipContent } from "@/components/ui/chart";
@@ -41,6 +43,9 @@ export function ServicesView({
   onRefreshDashboard,
   onNotify,
   onOpenIncident,
+  onOpenConnect,
+  onProbeAll,
+  probingAll,
 }: {
   services: MonitoredService[];
   selectedServiceId: string | null;
@@ -48,19 +53,28 @@ export function ServicesView({
   onRefreshDashboard: () => Promise<void>;
   onNotify: (kind: "success" | "error" | "info", message: string) => void;
   onOpenIncident: (incId: string) => void;
+  onOpenConnect: () => void;
+  onProbeAll: () => void;
+  probingAll: boolean;
 }) {
   const activeId = selectedServiceId || services[0]?.id || "";
   const [detail, setDetail] = useState<ServiceDetailPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [probing, setProbing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   async function loadDetail(id: string) {
-    if (!id) return;
+    if (!id) {
+      setDetail(null);
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch(`/api/services/${encodeURIComponent(id)}`);
       if (res.ok) {
         setDetail((await res.json()) as ServiceDetailPayload);
+      } else {
+        setDetail(null);
       }
     } finally {
       setLoading(false);
@@ -95,14 +109,14 @@ export function ServicesView({
       const json = (await res.json()) as {
         ok?: boolean;
         error?: string;
-        probe?: { http_status: number; measured_latency_ms: number };
+        probe?: { http_status: number; measured_latency_ms: number; healthy: boolean };
       };
       if (!res.ok) {
         onNotify("error", json.error || "Probe failed.");
         return;
       }
       onNotify(
-        "success",
+        json.probe?.healthy ? "success" : "error",
         `Live probe ${svc.name}: HTTP ${json.probe?.http_status} in ${json.probe?.measured_latency_ms}ms`,
       );
       await loadDetail(svc.id);
@@ -112,8 +126,25 @@ export function ServicesView({
     }
   }
 
-  const serviceNameById = new Map(services.map((s) => [s.id, s.name]));
+  async function disconnectService(svc: MonitoredService) {
+    setDeleting(true);
+    try {
+      const res = await fetch(`/api/services/${svc.id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        onNotify("error", "Could not disconnect service.");
+        return;
+      }
+      onNotify("info", `Disconnected "${svc.name}".`);
+      setDetail(null);
+      await onRefreshDashboard();
+    } finally {
+      setDeleting(false);
+    }
+  }
 
+  const serviceNameById = new Map(services.map((s) => [s.id, s.name]));
   const chartData = (detail?.metrics ?? []).map((m) => ({
     time: new Date(m.recorded_at).toISOString().slice(11, 16),
     Latency: Number(m.latency_ms),
@@ -122,64 +153,112 @@ export function ServicesView({
     Errors: Number(m.error_rate_pct),
   }));
 
+  const isProbeOnly =
+    detail?.service.telemetry_mode === "external_probe" &&
+    !detail?.service.metadata?.runtime_telemetry;
+
   return (
     <div className="stack">
-      {/* Fleet Grid */}
-      <div className="service-fleet-grid">
-        {services.map((svc) => (
-          <button
-            type="button"
-            key={svc.id}
-            className={`panel service-card ${svc.id === activeId ? "selected-card" : ""}`}
-            onClick={() => onSelectServiceId(svc.id)}
-          >
-            <div className="panel-head full-width">
-              <div className="panel-name">
-                <Server size={15} />
-                <strong>{svc.name}</strong>
-              </div>
-              <StatusPill text={svc.status} />
-            </div>
-            <div className="service-card-metrics">
-              <span>
-                <small>Avail</small>
-                <b>{svc.availability}%</b>
-              </span>
-              <span>
-                <small>Latency</small>
-                <b>{Math.round(svc.latency_ms)} ms</b>
-              </span>
-              <span>
-                <small>CPU</small>
-                <b>{Math.round(svc.cpu_pct)}%</b>
-              </span>
-              <span>
-                <small>Mem</small>
-                <b>{Math.round(svc.memory_pct)}%</b>
-              </span>
-              <span>
-                <small>Errors</small>
-                <b>{svc.error_rate_pct}%</b>
-              </span>
-            </div>
-            <div className="service-card-foot mono">
-              <span>{svc.active_version}</span>
-              <span>{svc.replica_count} replicas</span>
-            </div>
-          </button>
-        ))}
+      <div className="panel content-card">
+        <div className="panel-head full-width wrap">
+          <div>
+            <h2>Monitored Services ({services.length})</h2>
+            <small className="muted">
+              Connect live HTTPS websites or push runtime telemetry from Next.js APIs.
+            </small>
+          </div>
+          <div className="inline">
+            <button
+              type="button"
+              className="secondary"
+              disabled={probingAll || services.length === 0}
+              onClick={onProbeAll}
+            >
+              <RefreshCw size={14} className={probingAll ? "spin" : ""} />
+              {probingAll ? "Probing all…" : "Probe All Live"}
+            </button>
+            <button type="button" className="primary" onClick={onOpenConnect}>
+              <Globe size={14} /> Connect Website / Service
+            </button>
+          </div>
+        </div>
       </div>
+
+      {/* Fleet Grid */}
+      {services.length > 0 ? (
+        <div className="service-fleet-grid">
+          {services.map((svc) => {
+            const probeOnly =
+              svc.telemetry_mode === "external_probe" &&
+              !svc.metadata?.runtime_telemetry;
+            return (
+              <button
+                type="button"
+                key={svc.id}
+                className={`panel service-card ${svc.id === activeId ? "selected-card" : ""}`}
+                onClick={() => onSelectServiceId(svc.id)}
+              >
+                <div className="panel-head full-width">
+                  <div className="panel-name">
+                    <Server size={15} />
+                    <strong>{svc.name}</strong>
+                  </div>
+                  <StatusPill text={svc.status} />
+                </div>
+                <div className="service-card-metrics">
+                  <span>
+                    <small>Avail</small>
+                    <b>{svc.availability}%</b>
+                  </span>
+                  <span>
+                    <small>Latency</small>
+                    <b>{Math.round(svc.latency_ms)} ms</b>
+                  </span>
+                  <span>
+                    <small>CPU</small>
+                    <b>{probeOnly ? "N/A" : `${Math.round(svc.cpu_pct)}%`}</b>
+                  </span>
+                  <span>
+                    <small>Mem</small>
+                    <b>{probeOnly ? "N/A" : `${Math.round(svc.memory_pct)}%`}</b>
+                  </span>
+                  <span>
+                    <small>Errors</small>
+                    <b>{svc.error_rate_pct}%</b>
+                  </span>
+                </div>
+                <div className="service-card-foot mono">
+                  <span>
+                    {svc.telemetry_mode === "seed" ? "sample-seed" : svc.telemetry_mode}
+                  </span>
+                  <span>
+                    {svc.last_http_status ? `HTTP ${svc.last_http_status}` : svc.active_version}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <section className="panel content-card">
+          <p className="muted">
+            No services registered yet. Click <strong>Connect Website / Service</strong>{" "}
+            above to monitor your first live HTTPS URL.
+          </p>
+        </section>
+      )}
 
       {/* Selected Service Detailed Inspector */}
       {detail ? (
         <section className="panel content-card">
-          <div className="panel-head full-width">
+          <div className="panel-head full-width wrap">
             <div>
               <div className="eyebrow">SERVICE TELEMETRY INSPECTOR</div>
               <h2>{detail.service.name}</h2>
               <small className="mono">
-                slug: {detail.service.slug} · tier: {detail.service.tier} · release:{" "}
-                {detail.service.active_version} · checked:{" "}
+                slug: {detail.service.slug} · endpoint:{" "}
+                {detail.service.endpoint_url || "—"} · mode:{" "}
+                {detail.service.telemetry_mode || "probe"} · checked:{" "}
                 {formatUtcTime(detail.service.last_checked_at)}
               </small>
             </div>
@@ -194,6 +273,15 @@ export function ServicesView({
                 <RefreshCw size={14} className={probing ? "spin" : ""} />
                 {probing ? "Probing endpoint…" : "Run Live Health Probe"}
               </button>
+              <button
+                type="button"
+                className="secondary"
+                disabled={deleting}
+                onClick={() => disconnectService(detail.service)}
+                title="Disconnect service"
+              >
+                <Trash2 size={14} /> Disconnect
+              </button>
             </div>
           </div>
 
@@ -206,7 +294,7 @@ export function ServicesView({
             </div>
             <div className="panel content-card compact-card">
               <small>
-                <Gauge size={12} /> P95 Latency
+                <Gauge size={12} /> HTTP Latency
               </small>
               <strong>{Math.round(detail.service.latency_ms)}ms</strong>
             </div>
@@ -214,13 +302,13 @@ export function ServicesView({
               <small>
                 <Cpu size={12} /> CPU Usage
               </small>
-              <strong>{Math.round(detail.service.cpu_pct)}%</strong>
+              <strong>{isProbeOnly ? "Agent N/A" : `${Math.round(detail.service.cpu_pct)}%`}</strong>
             </div>
             <div className="panel content-card compact-card">
               <small>
                 <HardDrive size={12} /> Memory Usage
               </small>
-              <strong>{Math.round(detail.service.memory_pct)}%</strong>
+              <strong>{isProbeOnly ? "Agent N/A" : `${Math.round(detail.service.memory_pct)}%`}</strong>
             </div>
             <div className="panel content-card compact-card">
               <small>
@@ -230,14 +318,26 @@ export function ServicesView({
             </div>
           </div>
 
+          {isProbeOnly && (
+            <div className="notice full-width">
+              <Globe size={15} className="blue" />
+              <span>
+                External HTTP probe mode: Latency, HTTP status, and Availability are
+                measured live via HTTPS. CPU and Memory display{" "}
+                <strong>Agent N/A</strong> until your app pushes runtime metrics via{" "}
+                <span className="mono">POST /api/telemetry/metrics</span>.
+              </span>
+            </div>
+          )}
+
           <div className="two-col full-width">
             <div className="panel content-card">
-              <h3>Latency &amp; CPU Telemetry</h3>
+              <h3>Latency &amp; Telemetry History</h3>
               <ChartContainer
                 className="main-chart"
                 config={{
                   Latency: { label: "Latency (ms)", color: "var(--chart-1)" },
-                  CPU: { label: "CPU (%)", color: "var(--chart-2)" },
+                  Errors: { label: "Error Rate (%)", color: "var(--red)" },
                 }}
               >
                 <AreaChart data={chartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
@@ -250,16 +350,16 @@ export function ServicesView({
                     dataKey="Latency"
                     stroke="var(--chart-1)"
                     fill="var(--chart-1)"
-                    fillOpacity={0.14}
+                    fillOpacity={0.16}
                     strokeWidth={2}
                     isAnimationActive={false}
                   />
                   <Area
                     type="monotone"
-                    dataKey="CPU"
-                    stroke="var(--chart-2)"
-                    fill="var(--chart-2)"
-                    fillOpacity={0.12}
+                    dataKey="Errors"
+                    stroke="var(--red)"
+                    fill="var(--red)"
+                    fillOpacity={0.14}
                     strokeWidth={2}
                     isAnimationActive={false}
                   />
@@ -269,23 +369,31 @@ export function ServicesView({
 
             <div className="panel content-card">
               <h3>
-                <GitBranch size={15} /> Dependencies &amp; Associated Incidents
+                <GitBranch size={15} /> Webhook, Dependencies &amp; Incidents
               </h3>
               <div className="stack full-width">
-                <small className="muted">Connected topology links:</small>
-                {detail.dependencies.length ? (
-                  detail.dependencies.map((d, i) => {
-                    const isSrc = d.source_service_id === detail.service.id;
-                    const peerId = isSrc ? d.target_service_id : d.source_service_id;
-                    return (
-                      <div className="code" key={i}>
-                        {isSrc ? "Calls -> " : "Called by <- "}
-                        {serviceNameById.get(peerId) ?? peerId} ({d.dependency_type}, {d.criticality})
-                      </div>
-                    );
-                  })
-                ) : (
-                  <p className="muted">No service dependency edges registered.</p>
+                <div className="code">
+                  <small className="muted">Recovery Webhook URL:</small>
+                  <br />
+                  <span className="mono">
+                    {detail.service.recovery_webhook_url || "Not configured (controlled local state only)"}
+                  </span>
+                </div>
+
+                {detail.dependencies.length > 0 && (
+                  <>
+                    <small className="muted">Connected topology links:</small>
+                    {detail.dependencies.map((d, i) => {
+                      const isSrc = d.source_service_id === detail.service.id;
+                      const peerId = isSrc ? d.target_service_id : d.source_service_id;
+                      return (
+                        <div className="code" key={i}>
+                          {isSrc ? "Calls -> " : "Called by <- "}
+                          {serviceNameById.get(peerId) ?? peerId} ({d.dependency_type}, {d.criticality})
+                        </div>
+                      );
+                    })}
+                  </>
                 )}
 
                 <small className="muted">Associated incidents:</small>
@@ -310,7 +418,7 @@ export function ServicesView({
           </div>
 
           <div className="panel content-card full-width">
-            <h3>Recent Service Events &amp; Logs</h3>
+            <h3>Recent Service Events &amp; Probe Logs</h3>
             <div className="stack full-width">
               {detail.logs.slice(0, 8).map((l) => (
                 <div className="log-entry" key={l.id}>
@@ -323,7 +431,7 @@ export function ServicesView({
                 </div>
               ))}
               {!detail.logs.length && (
-                <p className="empty">No recent events logged for {detail.service.name}.</p>
+                <p className="empty">No events logged for {detail.service.name} yet.</p>
               )}
             </div>
           </div>

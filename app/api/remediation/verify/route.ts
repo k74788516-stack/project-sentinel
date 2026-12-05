@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getWorkspaceSession } from "@/lib/supabase/server";
 import { evaluateRecoveryVerification } from "@/lib/sentinel/verification-engine";
+import { executeSafeHttpsProbe } from "@/lib/sentinel/ssrf-guard";
 import { ACTION_REGISTRY } from "@/lib/sentinel/remediation-registry";
 import { isValidUuid, safeErrorResponse } from "@/lib/sentinel/security";
 import type { AnomalyThresholds } from "@/lib/sentinel/anomaly-engine";
@@ -81,25 +82,6 @@ export async function POST(req: NextRequest) {
 
   const service = serviceRow as MonitoredService;
 
-  // Execute live HTTP probe check if relative /api/health endpoint is configured
-  let liveProbeLatencyMs: number | null = null;
-  let liveProbeOk: boolean | null = null;
-  if (service.endpoint_url?.startsWith("/api/health")) {
-    try {
-      const targetUrl = new URL(service.endpoint_url, req.nextUrl.origin);
-      const t0 = Date.now();
-      const res = await fetch(targetUrl.toString(), {
-        cache: "no-store",
-        signal: AbortSignal.timeout(4000),
-      });
-      liveProbeLatencyMs = Math.max(4, Date.now() - t0);
-      liveProbeOk = res.ok;
-    } catch {
-      liveProbeOk = false;
-      liveProbeLatencyMs = 900;
-    }
-  }
-
   const thresholds: AnomalyThresholds = {
     cpuWarningPct: workspace.cpu_warning_threshold,
     memoryWarningPct: workspace.memory_warning_threshold,
@@ -107,13 +89,95 @@ export async function POST(req: NextRequest) {
     errorRateWarningPct: Number(workspace.error_rate_warning_threshold),
   };
 
-  const outcome = evaluateRecoveryVerification({
-    service,
-    actionId: run.action_id as RemediationActionId,
-    thresholds,
-    liveProbeLatencyMs,
-    liveProbeOk,
-  });
+  let outcome;
+  let lastHttpStatus: number | null = null;
+
+  if (service.endpoint_url?.startsWith("https://")) {
+    // External live customer website: execute 3 genuine consecutive HTTPS probes!
+    const checks = [];
+    let consecutiveHealthy = 0;
+
+    for (let i = 1; i <= 3; i++) {
+      const probe = await executeSafeHttpsProbe(service.endpoint_url);
+      lastHttpStatus = probe.httpStatus;
+      const errRate = probe.ok ? 0 : 100;
+      const failures: string[] = [];
+      if (!probe.ok) {
+        failures.push(probe.errorMessage || `HTTP ${probe.httpStatus}`);
+      }
+      if (probe.latencyMs >= thresholds.latencyWarningMs) {
+        failures.push(`latency ${probe.latencyMs}ms >= ${thresholds.latencyWarningMs}ms`);
+      }
+
+      const healthy = failures.length === 0;
+      if (healthy) consecutiveHealthy += 1;
+      else consecutiveHealthy = 0;
+
+      checks.push({
+        sample: i,
+        healthy,
+        latency_ms: probe.latencyMs,
+        cpu_pct: Number(service.cpu_pct),
+        memory_pct: Number(service.memory_pct),
+        error_rate_pct: errRate,
+        ...(failures.length ? { reason: failures.join("; ") } : {}),
+      });
+
+      if (i < 3) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+
+    const passed = consecutiveHealthy === 3;
+    const last = checks[checks.length - 1];
+    outcome = {
+      passed,
+      consecutiveHealthyCount: consecutiveHealthy,
+      checks,
+      afterMetrics: {
+        latency_ms: last.latency_ms,
+        cpu_pct: last.cpu_pct,
+        memory_pct: last.memory_pct,
+        error_rate_pct: last.error_rate_pct,
+        availability: passed ? 100 : 0,
+      },
+      summary: passed
+        ? `Live HTTPS verification passed: 3/3 consecutive probes returned healthy (${last.latency_ms}ms) for ${service.endpoint_url}.`
+        : `Live HTTPS verification failed (${consecutiveHealthy}/3 healthy probes): ${checks.find((c) => !c.healthy)?.reason ?? "threshold exceeded"}.`,
+      alternativeActionId: passed
+        ? null
+        : ACTION_REGISTRY[run.action_id as RemediationActionId].alternative_fallback,
+    };
+  } else {
+    // Internal /api/health probe + state machine verification
+    let liveProbeLatencyMs: number | null = null;
+    let liveProbeOk: boolean | null = null;
+    if (service.endpoint_url?.startsWith("/api/health")) {
+      try {
+        const targetUrl = new URL(service.endpoint_url, req.nextUrl.origin);
+        const t0 = Date.now();
+        const res = await fetch(targetUrl.toString(), {
+          cache: "no-store",
+          signal: AbortSignal.timeout(4000),
+        });
+        liveProbeLatencyMs = Math.max(4, Date.now() - t0);
+        liveProbeOk = res.ok;
+        lastHttpStatus = res.status;
+      } catch {
+        liveProbeOk = false;
+        liveProbeLatencyMs = 900;
+        lastHttpStatus = 503;
+      }
+    }
+
+    outcome = evaluateRecoveryVerification({
+      service,
+      actionId: run.action_id as RemediationActionId,
+      thresholds,
+      liveProbeLatencyMs,
+      liveProbeOk,
+    });
+  }
 
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
@@ -156,6 +220,7 @@ export async function POST(req: NextRequest) {
         memory_pct: outcome.afterMetrics.memory_pct,
         error_rate_pct: outcome.afterMetrics.error_rate_pct,
         availability: outcome.afterMetrics.availability,
+        ...(lastHttpStatus ? { last_http_status: lastHttpStatus } : {}),
         last_checked_at: nowIso,
       })
       .eq("id", service.id);
