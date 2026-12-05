@@ -94,17 +94,35 @@ export async function GET(req: NextRequest) {
   const alertList = (alerts ?? []) as AlertRecord[];
   const auditList = (auditLogs ?? []) as AuditLogEntry[];
 
-  // Aggregate time-bucketed fleet performance metrics for Overview charts
+  const probeOnlyServiceIds = new Set(
+    serviceList
+      .filter(
+        (s) =>
+          s.telemetry_mode === "external_probe" &&
+          !s.metadata?.runtime_telemetry,
+      )
+      .map((s) => s.id),
+  );
+
+  // Aggregate time-bucketed fleet performance metrics for Overview charts.
+  // Exclude unmeasured probe-only zeros from CPU/Memory averages and preserve peak spikes when anomalies occur.
   const buckets = new Map<
     string,
     {
       time: string;
       cpuSum: number;
+      cpuCount: number;
+      cpuMax: number;
       memSum: number;
+      memCount: number;
+      memMax: number;
       latSum: number;
+      latMax: number;
       errSum: number;
+      errMax: number;
       rpsSum: number;
       count: number;
+      hasAnomaly: boolean;
     }
   >();
 
@@ -132,32 +150,62 @@ export async function GET(req: NextRequest) {
     const cur = buckets.get(key) ?? {
       time: label,
       cpuSum: 0,
+      cpuCount: 0,
+      cpuMax: 0,
       memSum: 0,
+      memCount: 0,
+      memMax: 0,
       latSum: 0,
+      latMax: 0,
       errSum: 0,
+      errMax: 0,
       rpsSum: 0,
       count: 0,
+      hasAnomaly: false,
     };
-    cur.cpuSum += Number(m.cpu_pct);
-    cur.memSum += Number(m.memory_pct);
-    cur.latSum += Number(m.latency_ms);
-    cur.errSum += Number(m.error_rate_pct);
+    const isProbeOnly = probeOnlyServiceIds.has(String(m.service_id));
+    const cpuVal = Number(m.cpu_pct);
+    const memVal = Number(m.memory_pct);
+    const latVal = Number(m.latency_ms);
+    const errVal = Number(m.error_rate_pct);
+
+    if (!isProbeOnly || cpuVal > 0 || memVal > 0) {
+      cur.cpuSum += cpuVal;
+      cur.cpuCount += 1;
+      cur.cpuMax = Math.max(cur.cpuMax, cpuVal);
+      cur.memSum += memVal;
+      cur.memCount += 1;
+      cur.memMax = Math.max(cur.memMax, memVal);
+    }
+    cur.latSum += latVal;
+    cur.latMax = Math.max(cur.latMax, latVal);
+    cur.errSum += errVal;
+    cur.errMax = Math.max(cur.errMax, errVal);
     cur.rpsSum += Number(m.throughput_rps);
     cur.count += 1;
+    if (Boolean(m.is_anomalous) || m.source === "fault_injection") {
+      cur.hasAnomaly = true;
+    }
     buckets.set(key, cur);
   }
 
   const chartSeries = Array.from(buckets.entries())
     .sort((a, b) => a[0].localeCompare(b[0]))
     .slice(-40)
-    .map(([, b]) => ({
-      time: b.time,
-      CPU: Number((b.cpuSum / b.count).toFixed(1)),
-      Memory: Number((b.memSum / b.count).toFixed(1)),
-      Latency: Math.round(b.latSum / b.count),
-      Errors: Number((b.errSum / b.count).toFixed(2)),
-      Throughput: Math.round(b.rpsSum),
-    }));
+    .map(([, b]) => {
+      const avgCpu = b.cpuCount > 0 ? b.cpuSum / b.cpuCount : 0;
+      const avgMem = b.memCount > 0 ? b.memSum / b.memCount : 0;
+      const avgLat = b.latSum / b.count;
+      const avgErr = b.errSum / b.count;
+      return {
+        time: b.time,
+        CPU: Number((b.hasAnomaly ? b.cpuMax : avgCpu).toFixed(1)),
+        Memory: Number((b.hasAnomaly ? b.memMax : avgMem).toFixed(1)),
+        Latency: Math.round(b.hasAnomaly ? b.latMax : avgLat),
+        Errors: Number((b.hasAnomaly ? b.errMax : avgErr).toFixed(2)),
+        Throughput: Math.round(b.rpsSum),
+      };
+    });
 
   const avgAvailability = serviceList.length
     ? Number(

@@ -58,7 +58,20 @@ export function RecoveryView({
   const runsForIncident = data.remediationRuns.filter(
     (r) => r.incident_id === incident?.id,
   );
-  const activeRun = runsForIncident[0] ?? null;
+  const activeRun =
+    (incident?.status === "RESOLVED"
+      ? runsForIncident.find((r) => r.verification_status === "passed") ??
+        runsForIncident.find((r) => r.execution_status === "succeeded")
+      : null) ??
+    runsForIncident[0] ??
+    null;
+
+  const isIncidentResolved = incident?.status === "RESOLVED";
+  const openIncidentIds = new Set(
+    data.incidents
+      .filter((i) => i.status !== "RESOLVED" && i.status !== "FAILED")
+      .map((i) => i.id),
+  );
 
   const serviceNameMap = new Map(data.services.map((s) => [s.id, s.name]));
   const incidentCodeMap = new Map(
@@ -112,7 +125,7 @@ export function RecoveryView({
   }
 
   const pendingApprovals = data.remediationRuns.filter(
-    (r) => r.approval_status === "pending",
+    (r) => r.approval_status === "pending" && openIncidentIds.has(r.incident_id),
   );
   const completedRuns = data.remediationRuns.filter(
     (r) => r.execution_status !== "pending" || r.approval_status === "rejected",
@@ -242,8 +255,18 @@ export function RecoveryView({
                 </div>
               </details>
 
-              {/* Step A: Human Approval Gate */}
-              {activeRun.approval_status === "pending" && (
+              {isIncidentResolved && (
+                <div className="notice full-width">
+                  <CheckCircle2 size={15} className="green" />
+                  <span>
+                    <strong>{incident.incident_code} is resolved and verified.</strong>{" "}
+                    No approval or server action is needed.
+                  </span>
+                </div>
+              )}
+
+              {/* Step A: Human Approval Gate (hidden once incident is already resolved) */}
+              {!isIncidentResolved && activeRun.approval_status === "pending" && (
                 <div className="stack full-width approval-box">
                   <div className="inline">
                     <label className="field" style={{ flex: 1, minWidth: 220 }}>
@@ -320,7 +343,7 @@ export function RecoveryView({
               )}
 
               {/* Rejected -> Allow re-investigating */}
-              {activeRun.approval_status === "rejected" && (
+              {!isIncidentResolved && activeRun.approval_status === "rejected" && (
                 <div className="inline">
                   <button
                     type="button"
@@ -341,7 +364,8 @@ export function RecoveryView({
               )}
 
               {/* Step B: Controlled Execution */}
-              {activeRun.approval_status === "approved" &&
+              {!isIncidentResolved &&
+                activeRun.approval_status === "approved" &&
                 activeRun.execution_status === "pending" && (
                   <div className="inline">
                     <button
@@ -365,7 +389,8 @@ export function RecoveryView({
                 )}
 
               {/* Step C: Multi-Sample Health Verification */}
-              {activeRun.execution_status === "succeeded" &&
+              {!isIncidentResolved &&
+                activeRun.execution_status === "succeeded" &&
                 activeRun.verification_status === "pending" && (
                   <div className="inline">
                     <button
@@ -446,7 +471,7 @@ export function RecoveryView({
                   {incidentCodeMap.get(run.incident_id) || "INC"}
                 </span>
                 <span>
-                  {serviceNameMap.get(run.service_id)} · {run.action_id}
+                  {serviceNameMap.get(run.service_id)} · {getFriendlyActionName(run.action_id)}
                 </span>
                 <StatusPill text={run.approval_status} />
               </button>

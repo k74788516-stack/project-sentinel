@@ -76,20 +76,48 @@ export async function probeAndIngestService(params: {
     currentService.telemetry_mode === "external_probe" &&
     !currentService.metadata?.runtime_telemetry;
 
-  const persistentFault = Boolean(currentService.metadata?.persistent_fault);
-  const effectiveLatency = persistentFault
-    ? Number(currentService.latency_ms)
-    : Number(measuredLatencyMs.toFixed(1));
+  // Check if a fault injection occurred within the last 25 seconds while still degraded so
+  // 5-second background probing does not wipe out the injected fault curve before investigation/recovery.
+  const { data: recentFaultRow } = await supabase
+    .from("metric_samples")
+    .select("source, recorded_at, cpu_pct, memory_pct, latency_ms, error_rate_pct")
+    .eq("service_id", service.id)
+    .order("recorded_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
 
-  // If probe-only external service, never fabricate CPU/memory numbers; keep 0 unless agent pushed real runtime metrics
-  const effectiveCpu = isExternalOnly ? 0 : Number(currentService.cpu_pct);
-  const effectiveMem = isExternalOnly ? 0 : Number(currentService.memory_pct);
-  const effectiveRps = isExternalOnly ? 0 : Number(currentService.throughput_rps);
-  const effectiveErr = probeOk
-    ? isExternalOnly
+  const recentFaultAgeMs =
+    recentFaultRow?.source === "fault_injection"
+      ? Date.now() - new Date(String(recentFaultRow.recorded_at)).getTime()
+      : Number.POSITIVE_INFINITY;
+  const activeRecentFault =
+    recentFaultAgeMs < 25_000 && currentService.status !== "healthy";
+
+  const persistentFault = Boolean(currentService.metadata?.persistent_fault);
+  const effectiveLatency =
+    persistentFault || activeRecentFault
+      ? Number(currentService.latency_ms)
+      : Number(measuredLatencyMs.toFixed(1));
+
+  // If probe-only external service without active injected fault, never fabricate CPU/memory numbers
+  const effectiveCpu = activeRecentFault
+    ? Number(currentService.cpu_pct)
+    : isExternalOnly
       ? 0
-      : Number(currentService.error_rate_pct)
-    : 100;
+      : Number(currentService.cpu_pct);
+  const effectiveMem = activeRecentFault
+    ? Number(currentService.memory_pct)
+    : isExternalOnly
+      ? 0
+      : Number(currentService.memory_pct);
+  const effectiveRps = isExternalOnly ? 0 : Number(currentService.throughput_rps);
+  const effectiveErr = activeRecentFault
+    ? Number(currentService.error_rate_pct)
+    : probeOk
+      ? isExternalOnly
+        ? 0
+        : Number(currentService.error_rate_pct)
+      : 100;
 
   await ingestServiceTelemetry({
     supabase,
@@ -102,7 +130,11 @@ export async function probeAndIngestService(params: {
         memory_pct: effectiveMem,
         error_rate_pct: effectiveErr,
         throughput_rps: effectiveRps,
-        service_status: probeOk ? "healthy" : "unhealthy",
+        service_status: activeRecentFault
+          ? currentService.status
+          : probeOk
+            ? "healthy"
+            : "unhealthy",
         http_status: httpStatus,
         source: "probe",
       },

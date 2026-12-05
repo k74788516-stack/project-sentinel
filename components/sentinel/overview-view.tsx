@@ -133,6 +133,8 @@ export function OverviewView({
   data,
   rangeHours,
   onChangeRange,
+  chartTab,
+  onChangeChartTab,
   onSelectService,
   onSelectIncident,
   onNavigate,
@@ -151,6 +153,8 @@ export function OverviewView({
   data: DashboardPayload;
   rangeHours: number;
   onChangeRange: (h: number) => void;
+  chartTab?: number;
+  onChangeChartTab?: (t: number) => void;
   onSelectService: (s: MonitoredService) => void;
   onSelectIncident: (inc: IncidentRecord) => void;
   onNavigate: (p: SentinelPage) => void;
@@ -166,7 +170,9 @@ export function OverviewView({
   onToggleAutonomousSelfHeal: () => void;
   nowMs: number;
 }) {
-  const [tab, setTab] = useState(0);
+  const [localTab, setLocalTab] = useState(0);
+  const tab = chartTab ?? localTab;
+  const setTab = onChangeChartTab ?? setLocalTab;
   const [fixingId, setFixingId] = useState("");
   const chartId = useId().replace(/:/g, "");
 

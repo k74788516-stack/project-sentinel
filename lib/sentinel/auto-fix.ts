@@ -149,28 +149,43 @@ export async function runAutoFixWorkflow(params: {
       })
       .eq("id", bundle.incident.id);
 
-    const { data: createdRun, error: runErr } = await supabase
+    const { data: existingPending } = await supabase
       .from("remediation_runs")
-      .insert({
-        workspace_id: workspace.id,
-        incident_id: bundle.incident.id,
-        service_id: bundle.service.id,
-        action_id: chosenActionId,
-        reason: investigation.report.recommended_action.reason,
-        expected_result: investigation.report.recommended_action.expected_result,
-        risk_level: spec.risk_level,
-        idempotency_key: `autofix-${bundle.incident.id}-${chosenActionId}-${Date.now()}`,
-        approval_status: "pending",
-        execution_status: "pending",
-        verification_status: "pending",
-        created_by: `Sentinel Auto-Fix (${investigation.model})`,
-      })
       .select("*")
-      .single();
+      .eq("incident_id", bundle.incident.id)
+      .eq("execution_status", "pending")
+      .neq("approval_status", "rejected")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
-    if (runErr || !createdRun) {
-      throw new Error("Failed to stage remediation plan during Auto-Fix.");
+    let runRow = existingPending;
+    if (!runRow) {
+      const { data: insertedRun, error: runErr } = await supabase
+        .from("remediation_runs")
+        .insert({
+          workspace_id: workspace.id,
+          incident_id: bundle.incident.id,
+          service_id: bundle.service.id,
+          action_id: chosenActionId,
+          reason: investigation.report.recommended_action.reason,
+          expected_result: investigation.report.recommended_action.expected_result,
+          risk_level: spec.risk_level,
+          idempotency_key: `autofix-${bundle.incident.id}-${chosenActionId}-${Date.now()}`,
+          approval_status: "pending",
+          execution_status: "pending",
+          verification_status: "pending",
+          created_by: `Sentinel Auto-Fix (${investigation.model})`,
+        })
+        .select("*")
+        .single();
+
+      if (runErr || !insertedRun) {
+        throw new Error("Failed to stage remediation plan during Auto-Fix.");
+      }
+      runRow = insertedRun;
     }
+    const createdRun = runRow;
 
     await supabase.from("audit_logs").insert({
       workspace_id: workspace.id,
@@ -465,6 +480,19 @@ export async function runAutoFixWorkflow(params: {
       .update({ status: "resolved", resolved_at: nowIso })
       .eq("incident_id", bundle.incident.id)
       .in("status", ["open", "acknowledged"]);
+
+    // Close out any lingering pending sibling runs so resolved incidents never prompt for permission again
+    await supabase
+      .from("remediation_runs")
+      .update({
+        approval_status: "rejected",
+        execution_status: "failed",
+        verification_status: "failed",
+        verification_summary: `Superseded cleanly after ${bundle.incident.incident_code} resolved.`,
+      })
+      .eq("incident_id", bundle.incident.id)
+      .neq("id", activeRun.id)
+      .eq("execution_status", "pending");
 
     await supabase.from("knowledge_base_entries").insert({
       workspace_id: workspace.id,

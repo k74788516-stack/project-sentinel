@@ -107,15 +107,30 @@ export async function POST(req: NextRequest) {
     },
   ]);
 
+  // Build a clear 3-step rising ramp across 20s so Live Performance charts climb sharply
+  const firstSample = scenario.samples[0];
+  const lastSample = scenario.samples[scenario.samples.length - 1];
+  const rampSample = {
+    latency_ms: Math.round((firstSample.latency_ms + lastSample.latency_ms) / 2),
+    cpu_pct: Math.round((firstSample.cpu_pct + lastSample.cpu_pct) / 2),
+    memory_pct: Math.round((firstSample.memory_pct + lastSample.memory_pct) / 2),
+    error_rate_pct: Number(
+      ((firstSample.error_rate_pct + lastSample.error_rate_pct) / 2).toFixed(2),
+    ),
+    throughput_rps: Math.round((firstSample.throughput_rps + lastSample.throughput_rps) / 2),
+    service_status: lastSample.service_status,
+  };
+  const timelineSamples = [
+    { ...firstSample, recorded_at: new Date(now - 20_000).toISOString(), source: "fault_injection" as const },
+    { ...rampSample, recorded_at: new Date(now - 10_000).toISOString(), source: "fault_injection" as const },
+    { ...lastSample, recorded_at: new Date(now).toISOString(), source: "fault_injection" as const },
+  ];
+
   const result = await ingestServiceTelemetry({
     supabase,
     workspace,
     service,
-    samples: scenario.samples.map((s, idx) => ({
-      ...s,
-      recorded_at: new Date(now - (1 - idx) * 15_000).toISOString(),
-      source: "fault_injection",
-    })),
+    samples: timelineSamples,
     actorName: `${member.display_name} (Chaos Engine)`,
     allowNewAfterFailed: true,
   });

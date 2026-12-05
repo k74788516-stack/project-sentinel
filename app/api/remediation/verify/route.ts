@@ -206,6 +206,19 @@ export async function POST(req: NextRequest) {
       .eq("incident_id", run.incident_id)
       .in("status", ["open", "acknowledged"]);
 
+    // Close any stale sibling pending runs so resolved incidents never ask for approval again
+    await supabase
+      .from("remediation_runs")
+      .update({
+        approval_status: "rejected",
+        execution_status: "failed",
+        verification_status: "failed",
+        verification_summary: "Superseded cleanly after incident resolved.",
+      })
+      .eq("incident_id", run.incident_id)
+      .neq("id", run.id)
+      .eq("execution_status", "pending");
+
     // Automatically record verified incident outcome into Operational Knowledge Base
     await supabase.from("knowledge_base_entries").insert({
       workspace_id: workspace.id,

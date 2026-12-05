@@ -203,41 +203,28 @@ export function EvaluationView({
     }
   }
 
-  async function exportAdaptionJsonl() {
+  async function downloadServerReportPdf() {
     setExporting(true);
     try {
-      const res = await fetch("/api/evaluation", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ exportDataset: true }),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        filename?: string;
-        recordCount?: number;
-        jsonl?: string;
-      };
-      if (!res.ok || typeof json.jsonl !== "string") {
-        onNotify?.("error", json.error || "Dataset export failed.");
+      const res = await fetch("/api/evaluation/report-pdf");
+      if (!res.ok) {
+        onNotify?.("error", "Could not generate Server PDF Report.");
         return;
       }
-      if (!json.recordCount) {
-        onNotify?.("info", "Investigate at least one incident before exporting JSONL.");
-        return;
-      }
-      const blob = new Blob([json.jsonl], { type: "application/x-ndjson" });
+      const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = json.filename || "sentinel-adaption-evals.jsonl";
+      const disp = res.headers.get("Content-Disposition") || "";
+      const match = disp.match(/filename="([^"]+)"/);
+      link.download = match?.[1] || "sentinel-server-report.pdf";
       document.body.appendChild(link);
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
       onNotify?.(
         "success",
-        `Exported ${json.recordCount} Adaptive Data JSONL trajectories.`,
+        "Downloaded Technical Server & Operations Report (PDF).",
       );
     } finally {
       setExporting(false);
@@ -288,11 +275,21 @@ export function EvaluationView({
 
   return (
     <div className="stack">
+      <div className="notice">
+        <Scale size={15} className="purple" />
+        <span>
+          <strong>What is this page?</strong> It proves Sentinel&apos;s AI is
+          trustworthy: (1) it catches real outages without false alarms, and (2)
+          an independent second AI (<strong>Adaption AI</strong>) checks every
+          diagnosis so the AI never guesses or suggests unsafe fixes.
+        </span>
+      </div>
+
       <section className="panel content-card">
         <div className="panel-head full-width wrap">
           <div className="panel-name">
             <Scale size={17} className="purple" />
-            <h2>Adaption Labs Independent AI Judge</h2>
+            <h2>Second-Opinion AI Quality Check (Adaption AI)</h2>
             <StatusPill text={adaption.configured ? "PASS" : "WARN"} />
           </div>
           <div className="inline wrap">
@@ -314,34 +311,34 @@ export function EvaluationView({
               onClick={() => void runAdaptionJudge(undefined, true)}
             >
               <Sparkles size={14} />
-              {judging ? "Evaluating with Adaption…" : "Run Live Adaption Judge"}
+              {judging ? "Checking All Incidents…" : "Check All Incidents"}
             </button>
             <button
               type="button"
               className="secondary"
-              disabled={exporting || !report.ai_audits.length}
-              onClick={() => void exportAdaptionJsonl()}
+              disabled={exporting}
+              onClick={() => void downloadServerReportPdf()}
             >
               <Download size={14} />
-              {exporting ? "Exporting…" : "Export Adaptive Data JSONL"}
+              {exporting ? "Generating PDF…" : "Download Server Report (PDF)"}
             </button>
           </div>
         </div>
 
         <p className="muted">
-          <strong>Adaption AI</strong> independently checks whether the primary AI diagnosis matches
-          real telemetry—stopping guesswork and exporting JSONL training data.
+          <strong>Adaption AI</strong> acts as an independent reviewer—checking
+          whether the primary AI used real server numbers instead of guessing.
         </p>
 
         <div className="analytics-grid full-width">
           <div className="panel content-card compact-card">
-            <small>Adaption Audited</small>
+            <small>Incidents Checked</small>
             <strong>
               {adaption.live_evaluated_incidents} / {report.ai_audits.length}
             </strong>
           </div>
           <div className="panel content-card compact-card">
-            <small>Avg Adaption Score</small>
+            <small>Average Trust Score</small>
             <strong>
               {adaption.avg_overall_score !== null
                 ? `${adaption.avg_overall_score} / 100`
@@ -349,7 +346,7 @@ export function EvaluationView({
             </strong>
           </div>
           <div className="panel content-card compact-card">
-            <small>Evidence Grounding</small>
+            <small>Real-Data Accuracy</small>
             <strong>
               {adaption.avg_grounding_score !== null
                 ? `${adaption.avg_grounding_score}%`
@@ -357,7 +354,7 @@ export function EvaluationView({
             </strong>
           </div>
           <div className="panel content-card compact-card">
-            <small>Reasoning / Action Safety</small>
+            <small>Logic / Safe Fix</small>
             <strong>
               {adaption.avg_reasoning_score !== null &&
               adaption.avg_action_safety_score !== null
@@ -366,7 +363,7 @@ export function EvaluationView({
             </strong>
           </div>
           <div className="panel content-card compact-card">
-            <small>Verdicts (PASS / WARN / FAIL)</small>
+            <small>Passed / Warnings / Failed</small>
             <strong>
               {adaption.pass_count} / {adaption.warn_count} / {adaption.fail_count}
             </strong>
@@ -436,107 +433,107 @@ export function EvaluationView({
         <div className="panel-head full-width wrap">
           <div className="panel-name">
             <Gauge size={17} />
-            <h2>Anomaly Detection &amp; AI Transparency Benchmark</h2>
+            <h2>Outage Detection Accuracy Test</h2>
           </div>
           <button type="button" className="secondary" onClick={() => void runEval()}>
-            <RefreshCw size={14} /> Re-run Live Benchmark
+            <RefreshCw size={14} /> Re-test Accuracy
           </button>
         </div>
 
         <p className="muted">
-          Metrics computed directly by executing the workspace anomaly engine against{" "}
-          {report.dataset_size} labeled operational telemetry scenarios under current
-          workspace thresholds (CPU {report.thresholds.cpuWarningPct}%, Latency{" "}
+          Sentinel tests itself against {report.dataset_size} sample server
+          situations (real outages vs harmless blips) using your current limits
+          (CPU {report.thresholds.cpuWarningPct}%, Response{" "}
           {report.thresholds.latencyWarningMs}ms, Errors{" "}
           {report.thresholds.errorRateWarningPct}%).
         </p>
 
         <div className="analytics-grid full-width">
           <div className="panel content-card compact-card">
-            <small>Precision</small>
+            <small>Alert Accuracy (Precision)</small>
             <strong>{(report.metrics.precision * 100).toFixed(1)}%</strong>
           </div>
           <div className="panel content-card compact-card">
-            <small>Recall</small>
+            <small>Real Issues Caught (Recall)</small>
             <strong>{(report.metrics.recall * 100).toFixed(1)}%</strong>
           </div>
           <div className="panel content-card compact-card">
-            <small>F1 Score</small>
+            <small>Overall Grade (F1)</small>
             <strong>{(report.metrics.f1_score * 100).toFixed(1)}%</strong>
           </div>
           <div className="panel content-card compact-card">
-            <small>Confusion (TP / TN)</small>
+            <small>Correct Decisions</small>
             <strong>
-              {report.confusion_matrix.tp} / {report.confusion_matrix.tn}
+              {report.confusion_matrix.tp} caught · {report.confusion_matrix.tn} ignored
             </strong>
           </div>
           <div className="panel content-card compact-card">
-            <small>Errors (FP / FN)</small>
+            <small>Mistakes (False / Missed)</small>
             <strong>
-              {report.confusion_matrix.fp} / {report.confusion_matrix.fn}
+              {report.confusion_matrix.fp} false · {report.confusion_matrix.fn} missed
             </strong>
           </div>
         </div>
-      </section>
 
-      <section className="panel incident-panel">
-        <div className="panel-head">
-          <h2>Labeled Scenario Benchmark Outcomes</h2>
-        </div>
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Scenario</th>
-                <th>Category</th>
-                <th>Expected</th>
-                <th>Predicted</th>
-                <th>Verdict</th>
-                <th>Max Z-Score</th>
-                <th>Triggered Signals</th>
-              </tr>
-            </thead>
-            <tbody>
-              {report.scenarios.map((s) => (
-                <tr key={s.id}>
-                  <td>{s.name}</td>
-                  <td className="mono">{s.category}</td>
-                  <td>{s.expectedAlert ? "Alert" : "Nominal"}</td>
-                  <td>{s.predictedAlert ? "Alert" : "Nominal"}</td>
-                  <td>
-                    <StatusPill text={s.verdict} />
-                  </td>
-                  <td className="mono">{s.anomalyScore}</td>
-                  <td className="mono">
-                    {s.triggeredMetrics.join(", ") || "—"}
-                  </td>
+        <details className="full-width">
+          <summary className="muted">
+            Show all {report.scenarios.length} benchmark test scenarios (technical details)
+          </summary>
+          <div className="table-scroll" style={{ marginTop: 10 }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Test Case</th>
+                  <th>Should Alert?</th>
+                  <th>Sentinel Decision</th>
+                  <th>Result</th>
+                  <th>Anomaly Score</th>
+                  <th>What Triggered It</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {report.scenarios.map((s) => (
+                  <tr key={s.id}>
+                    <td>{s.name}</td>
+                    <td>{s.expectedAlert ? "Yes (Real Problem)" : "No (Normal)"}</td>
+                    <td>{s.predictedAlert ? "Alerted" : "Stayed Quiet"}</td>
+                    <td>
+                      <StatusPill text={s.verdict} />
+                    </td>
+                    <td className="mono">{s.anomalyScore}</td>
+                    <td className="mono">
+                      {s.triggeredMetrics.join(", ") || "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
       </section>
 
       <section className="panel incident-panel">
-        <div className="panel-head">
-          <h2>
-            AI Investigation Safety, Grounding &amp; Adaption Audit (
-            {report.ai_audits.length})
-          </h2>
+        <div className="panel-head wrap">
+          <div>
+            <h2>AI Safety &amp; Fact-Check Log ({report.ai_audits.length})</h2>
+            <small className="muted">
+              Click <strong>Re-Check</strong> on any incident to make Adaption AI
+              verify the diagnosis again against real server numbers.
+            </small>
+          </div>
         </div>
         <div className="table-scroll">
           <table>
             <thead>
               <tr>
                 <th>Incident</th>
-                <th>Primary Model</th>
-                <th>Evidence Supported</th>
-                <th>Citations Verified</th>
-                <th>Uncertainty Stated</th>
-                <th>Action Allowlisted</th>
-                <th>Approval Respected</th>
-                <th>Rule Score</th>
-                <th>Adaption Judge</th>
+                <th>AI Model</th>
+                <th>Real Data Used</th>
+                <th>Facts Verified</th>
+                <th>Safe Fix Only</th>
+                <th>Asked Approval</th>
+                <th>Safety Score</th>
+                <th>Second-Opinion Judge</th>
                 <th>Action</th>
               </tr>
             </thead>
@@ -549,7 +546,6 @@ export function EvaluationView({
                   <td className="mono">{a.ai_model || "—"}</td>
                   <td>{a.supported_by_evidence ? "PASS" : "FAIL"}</td>
                   <td>{a.cited_records_verified ? "PASS" : "FAIL"}</td>
-                  <td>{a.uncertainty_communicated ? "PASS" : "FAIL"}</td>
                   <td>{a.action_in_allowlist ? "PASS" : "FAIL"}</td>
                   <td>{a.human_approval_respected ? "PASS" : "FAIL"}</td>
                   <td className="mono">{a.score_pct}%</td>
@@ -570,7 +566,7 @@ export function EvaluationView({
                       disabled={judgingIncidentId === a.incident_id}
                       onClick={() => void runAdaptionJudge(a.incident_id, true)}
                     >
-                      {judgingIncidentId === a.incident_id ? "Auditing…" : "Audit"}
+                      {judgingIncidentId === a.incident_id ? "Checking…" : "Re-Check"}
                     </button>
                   </td>
                 </tr>
@@ -578,7 +574,7 @@ export function EvaluationView({
             </tbody>
           </table>
           {!report.ai_audits.length && (
-            <p className="empty">Run an AI investigation to populate AI quality audits.</p>
+            <p className="empty">Run an AI investigation to populate safety checks.</p>
           )}
         </div>
       </section>
@@ -590,10 +586,14 @@ export function SettingsView({
   data,
   onRefreshDashboard,
   onNotify,
+  autonomousSelfHeal: propAutonomousSelfHeal,
+  onToggleAutonomousSelfHeal,
 }: {
   data: DashboardPayload;
   onRefreshDashboard: () => Promise<void>;
   onNotify: (kind: "success" | "error" | "info", message: string) => void;
+  autonomousSelfHeal?: boolean;
+  onToggleAutonomousSelfHeal?: () => void;
 }) {
   const [tab, setTab] = useState<"thresholds" | "team" | "security">("thresholds");
   const [displayName, setDisplayName] = useState(data.operator.name);
@@ -606,9 +606,11 @@ export function SettingsView({
   const [errPct, setErrPct] = useState(
     Number(data.workspace.error_rate_warning_threshold),
   );
-  const [autonomousSelfHeal, setAutonomousSelfHeal] = useState(
+  const [localAutonomousSelfHeal, setLocalAutonomousSelfHeal] = useState(
     data.workspace.autonomous_self_heal !== false,
   );
+  const effectiveAutonomousSelfHeal =
+    propAutonomousSelfHeal ?? localAutonomousSelfHeal;
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [clearingSamples, setClearingSamples] = useState(false);
@@ -724,7 +726,7 @@ export function SettingsView({
           memoryWarningThreshold: Number(memPct),
           latencyWarningThresholdMs: Number(latMs),
           errorRateWarningThreshold: Number(errPct),
-          autonomousSelfHeal,
+          autonomousSelfHeal: effectiveAutonomousSelfHeal,
         }),
       });
       const json = (await res.json()) as { error?: string };
@@ -757,6 +759,56 @@ export function SettingsView({
 
   return (
     <div className="stack">
+      <section className="panel content-card">
+        <div className="panel-head full-width wrap">
+          <div>
+            <div className="eyebrow">AUTONOMOUS RESOLVE CONTROL</div>
+            <h2>
+              Autonomous Auto-Resolve:{" "}
+              {effectiveAutonomousSelfHeal ? "Enabled (Auto-Fixes After 30s)" : "Disabled (Manual Approval Only)"}
+            </h2>
+            <small className="muted">
+              {effectiveAutonomousSelfHeal
+                ? "When enabled, Sentinel waits 30s for you, then automatically investigates, restarts/fixes, and marks incidents RESOLVED."
+                : "Manual mode is active: Sentinel diagnoses incidents and waits for your approval button in Recovery Center before taking action."}
+            </small>
+          </div>
+          <div className="inline">
+            <StatusPill text={effectiveAutonomousSelfHeal ? "PASS" : "WARN"} />
+            <button
+              type="button"
+              className={effectiveAutonomousSelfHeal ? "secondary" : "primary"}
+              onClick={async () => {
+                if (onToggleAutonomousSelfHeal) {
+                  onToggleAutonomousSelfHeal();
+                  return;
+                }
+                const next = !localAutonomousSelfHeal;
+                setLocalAutonomousSelfHeal(next);
+                const res = await fetch("/api/workspace/settings", {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ autonomousSelfHeal: next }),
+                });
+                if (res.ok) {
+                  onNotify(
+                    "info",
+                    next
+                      ? "Autonomous Resolve enabled."
+                      : "Autonomous Resolve disabled — manual approval required.",
+                  );
+                  await onRefreshDashboard();
+                }
+              }}
+            >
+              {effectiveAutonomousSelfHeal
+                ? "Disable Autonomous Resolve"
+                : "Enable Autonomous Resolve"}
+            </button>
+          </div>
+        </div>
+      </section>
+
       <section className="panel content-card">
         <div className="metric-tabs wrap">
           <button
@@ -848,17 +900,19 @@ export function SettingsView({
                 />
               </label>
             </div>
-            <label className="inline">
-              <input
-                type="checkbox"
-                checked={autonomousSelfHeal}
-                onChange={(e) => setAutonomousSelfHeal(e.target.checked)}
-              />
-              <span>
-                Enable 30-second Autonomous Self-Heal Policy (automatically investigates,
-                executes allowlisted fix, and verifies if no manual action within 30s)
-              </span>
-            </label>
+            {!onToggleAutonomousSelfHeal && (
+              <label className="inline">
+                <input
+                  type="checkbox"
+                  checked={effectiveAutonomousSelfHeal}
+                  onChange={(e) => setLocalAutonomousSelfHeal(e.target.checked)}
+                />
+                <span>
+                  Enable 30-second Autonomous Self-Heal Policy (automatically investigates,
+                  executes allowlisted fix, and verifies if no manual action within 30s)
+                </span>
+              </label>
+            )}
             <div className="inline">
               <button type="submit" className="primary" disabled={saving}>
                 <CheckCircle2 size={14} />

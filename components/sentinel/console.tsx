@@ -95,6 +95,7 @@ export function SentinelConsole({
   const escalatingRef = useRef(false);
 
   // Fault injection console state
+  const [overviewTab, setOverviewTab] = useState(0);
   const [scenarioId, setScenarioId] = useState<FaultScenarioId>("high_cpu");
   const [targetServiceSlug, setTargetServiceSlug] = useState("background-worker");
   const [persistentFault, setPersistentFault] = useState(false);
@@ -473,6 +474,13 @@ export function SentinelConsole({
       }
 
       setModal("");
+      if (scenarioId === "high_cpu" || scenarioId === "memory_pressure") {
+        setOverviewTab(0);
+      } else if (scenarioId === "error_spike") {
+        setOverviewTab(2);
+      } else {
+        setOverviewTab(1);
+      }
       await refreshDashboard();
 
       if (json.incident) {
@@ -666,6 +674,8 @@ export function SentinelConsole({
                   data={data}
                   rangeHours={rangeHours}
                   onChangeRange={(h) => setRangeHours(h)}
+                  chartTab={overviewTab}
+                  onChangeChartTab={setOverviewTab}
                   onSelectService={(svc) => {
                     setSelectedServiceId(svc.id);
                     navigate("Services");
@@ -770,6 +780,8 @@ export function SentinelConsole({
                 data={data}
                 onRefreshDashboard={() => refreshDashboard()}
                 onNotify={notify}
+                autonomousSelfHeal={autonomousSelfHeal}
+                onToggleAutonomousSelfHeal={() => void toggleAutonomousSelfHeal()}
               />
             )}
           </div>

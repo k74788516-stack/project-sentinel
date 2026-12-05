@@ -52,6 +52,7 @@ import {
   inferArchitecturePathsDeterministic,
   parseTextArchitectureSketch,
 } from "@/lib/sentinel/topology-intelligence";
+import { buildTechnicalServerReportPdf } from "@/lib/sentinel/pdf-report";
 
 const THRESHOLDS: AnomalyThresholds = {
   cpuWarningPct: 80,
@@ -768,5 +769,89 @@ describe("Smart Topology Architecture & Sketch Understanding", () => {
     );
     expect(coords.get("n1")!.x).toBeLessThan(coords.get("n2")!.x);
     expect(coords.get("n2")!.x).toBeLessThan(coords.get("n3")!.x);
+  });
+});
+
+describe("Technical Server Operations PDF Report Generator", () => {
+  it("builds a valid PDF 1.4 binary containing server metrics, topology, and Adaption audits", () => {
+    const pdfBytes = buildTechnicalServerReportPdf({
+      workspaceName: "CampusFix",
+      workspaceSlug: "campusfix",
+      environment: "production",
+      generatedAtIso: "2026-12-05T16:00:00.000Z",
+      thresholds: {
+        cpuWarningPct: 80,
+        memoryWarningPct: 85,
+        latencyWarningMs: 2500,
+        errorRateWarningPct: 1,
+        autonomousSelfHeal: true,
+      },
+      kpis: {
+        servicesCount: 2,
+        healthyCount: 2,
+        avgAvailabilityPct: 99.5,
+        avgLatencyMs: 850,
+        activeIncidentsCount: 0,
+        resolvedIncidentsCount: 1,
+        verifiedRecoveriesCount: 1,
+        avgMttrSeconds: 82,
+      },
+      services: [
+        {
+          name: "Backend-FixMyCmapus",
+          tier: "api",
+          status: "healthy",
+          endpointUrl: "https://fixmycampus-backend.vercel.app/api/health",
+          availability: 99.5,
+          latencyMs: 1200,
+          cpuPct: 37,
+          memoryPct: 14,
+          errorRatePct: 0,
+          activeVersion: "v1.0.0",
+        },
+      ],
+      dependencies: [
+        {
+          sourceName: "FixMyCampus",
+          targetName: "Backend-FixMyCmapus",
+          dependencyType: "sync_http",
+          criticality: "critical",
+        },
+      ],
+      incidents: [
+        {
+          incidentCode: "INC-2059",
+          serviceName: "Backend-FixMyCmapus",
+          title: "CPU spike",
+          severity: "high",
+          status: "RESOLVED",
+          mttrSeconds: 82,
+          rootCause: "Worker threads overloaded",
+          actionTaken: "restart_service (succeeded/passed)",
+          adaptionScore: 95,
+          adaptionVerdict: "PASS",
+          adaptionModel: "qwen3.8-27b",
+          adaptionCritique: "Grounded in metrics.",
+        },
+      ],
+      benchmark: {
+        datasetSize: 10,
+        precisionPct: 100,
+        recallPct: 83.3,
+        f1Pct: 90.9,
+        tp: 5,
+        tn: 4,
+        fp: 0,
+        fn: 1,
+      },
+    });
+
+    const text = Buffer.from(pdfBytes).toString("latin1");
+    expect(text.startsWith("%PDF-1.4\n")).toBe(true);
+    expect(text.trimEnd().endsWith("%%EOF")).toBe(true);
+    expect(text).toContain("xref");
+    expect(text).toContain("Backend-FixMyCmapus");
+    expect(text).toContain("INC-2059");
+    expect(text).toContain("Adaption AI Judge");
   });
 });

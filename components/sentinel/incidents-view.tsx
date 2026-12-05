@@ -189,11 +189,18 @@ export function IncidentsView({
     }
 
     const inc = bundle.incident;
-    const latestRun = bundle.remediationRuns[0] ?? null;
+    const latestRun =
+      (inc.status === "RESOLVED"
+        ? bundle.remediationRuns.find((r) => r.verification_status === "passed") ??
+          bundle.remediationRuns.find((r) => r.execution_status === "succeeded")
+        : null) ??
+      bundle.remediationRuns[0] ??
+      null;
     const chartData = bundle.metrics.map((m) => ({
-      time: new Date(m.recorded_at).toISOString().slice(11, 16),
+      time: new Date(m.recorded_at).toISOString().slice(11, 19),
       Latency: Number(m.latency_ms),
       CPU: Number(m.cpu_pct),
+      Memory: Number(m.memory_pct),
       Errors: Number(m.error_rate_pct),
     }));
 
@@ -366,39 +373,54 @@ export function IncidentsView({
 
         {/* 6. Related Metrics & Charts */}
         <section className="panel content-card">
-          <h3>6. Related Service Telemetry Trajectory</h3>
-          <ChartContainer
-            className="main-chart"
-            config={{
-              Latency: { label: "Latency (ms)", color: "var(--chart-1)" },
-              CPU: { label: "CPU (%)", color: "var(--chart-2)" },
-            }}
-          >
-            <AreaChart data={chartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
-              <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
-              <XAxis dataKey="time" minTickGap={24} tickLine={false} axisLine={false} />
-              <YAxis tickLine={false} axisLine={false} />
-              <Tooltip content={<ChartTooltipContent />} />
-              <Area
-                type="monotone"
-                dataKey="Latency"
-                stroke="var(--chart-1)"
-                fill="var(--chart-1)"
-                fillOpacity={0.16}
-                strokeWidth={2}
-                isAnimationActive={false}
-              />
-              <Area
-                type="monotone"
-                dataKey="CPU"
-                stroke="var(--chart-2)"
-                fill="var(--chart-2)"
-                fillOpacity={0.12}
-                strokeWidth={2}
-                isAnimationActive={false}
-              />
-            </AreaChart>
-          </ChartContainer>
+          <div className="panel-head full-width wrap">
+            <h3>6. Related Service Telemetry Trajectory</h3>
+            <div className="legend">
+              <span>
+                <i style={{ background: "var(--chart-1)" }} /> Response Speed (ms)
+              </span>
+              <span>
+                <i style={{ background: "var(--chart-2)" }} /> CPU (%)
+              </span>
+            </div>
+          </div>
+          {chartData.length > 0 ? (
+            <ChartContainer
+              className="main-chart"
+              initialDimension={{ width: 640, height: 220 }}
+              config={{
+                Latency: { label: "Latency (ms)", color: "var(--chart-1)" },
+                CPU: { label: "CPU (%)", color: "var(--chart-2)" },
+              }}
+            >
+              <AreaChart data={chartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
+                <XAxis dataKey="time" minTickGap={24} tickLine={false} axisLine={false} />
+                <YAxis tickLine={false} axisLine={false} domain={[0, "auto"]} />
+                <Tooltip content={<ChartTooltipContent />} />
+                <Area
+                  type="monotone"
+                  dataKey="Latency"
+                  stroke="var(--chart-1)"
+                  fill="var(--chart-1)"
+                  fillOpacity={0.16}
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="CPU"
+                  stroke="var(--chart-2)"
+                  fill="var(--chart-2)"
+                  fillOpacity={0.14}
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            </ChartContainer>
+          ) : (
+            <p className="empty">No telemetry samples recorded for this service yet.</p>
+          )}
         </section>
 
         {/* 7, 8, 9, 10: AI Root-Cause Analysis, Supporting Evidence, Confidence, Alternatives */}
