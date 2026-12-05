@@ -82,6 +82,33 @@ export async function POST(req: NextRequest) {
   }
 
   const now = new Date().toISOString();
+  const nextStatus = decision === "approved" ? "approved" : "rejected";
+
+  const { data: claimedApproval } = await supabase
+    .from("remediation_runs")
+    .update({
+      approval_status: nextStatus,
+      ...(decision === "approved"
+        ? {
+            action_id: effectiveActionId,
+            risk_level:
+              ACTION_REGISTRY[effectiveActionId as keyof typeof ACTION_REGISTRY].risk_level,
+          }
+        : {}),
+    })
+    .eq("id", run.id)
+    .eq("approval_status", "pending")
+    .eq("execution_status", "pending")
+    .select("id")
+    .maybeSingle();
+
+  if (!claimedApproval) {
+    return safeErrorResponse(
+      409,
+      "Approval state was already decided by another request.",
+      "ALREADY_DECIDED",
+    );
+  }
 
   await supabase.from("approvals").insert({
     workspace_id: workspace.id,
@@ -97,24 +124,10 @@ export async function POST(req: NextRequest) {
 
   if (decision === "approved") {
     await supabase
-      .from("remediation_runs")
-      .update({
-        approval_status: "approved",
-        action_id: effectiveActionId,
-        risk_level: ACTION_REGISTRY[effectiveActionId as keyof typeof ACTION_REGISTRY].risk_level,
-      })
-      .eq("id", run.id);
-
-    await supabase
       .from("incidents")
       .update({ status: "AWAITING_APPROVAL" })
       .eq("id", run.incident_id);
   } else {
-    await supabase
-      .from("remediation_runs")
-      .update({ approval_status: "rejected" })
-      .eq("id", run.id);
-
     await supabase
       .from("incidents")
       .update({ status: "INVESTIGATING" })

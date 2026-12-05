@@ -38,23 +38,27 @@ export async function ingestServiceTelemetry(params: {
     errorRateWarningPct: Number(workspace.error_rate_warning_threshold),
   };
 
-  // Load recent baseline samples for rolling statistical evaluation & real availability calculation
+  // Load trailing 24-hour samples (bounded) for rolling baseline statistics & accurate SLA availability
+  const since24h = new Date(Date.now() - 24 * 3600_000).toISOString();
   const { data: historyRows } = await supabase
     .from("metric_samples")
     .select("latency_ms, cpu_pct, memory_pct, error_rate_pct, throughput_rps, is_anomalous")
     .eq("workspace_id", workspace.id)
     .eq("service_id", service.id)
+    .gte("recorded_at", since24h)
     .order("recorded_at", { ascending: false })
-    .limit(25);
+    .limit(200);
 
   const historyChronological = [...(historyRows ?? [])].reverse();
-  const baselineWindow: TelemetrySampleInput[] = historyChronological.map((r) => ({
-    latency_ms: Number(r.latency_ms),
-    cpu_pct: Number(r.cpu_pct),
-    memory_pct: Number(r.memory_pct),
-    error_rate_pct: Number(r.error_rate_pct),
-    throughput_rps: Number(r.throughput_rps),
-  }));
+  const baselineWindow: TelemetrySampleInput[] = historyChronological
+    .slice(-25)
+    .map((r) => ({
+      latency_ms: Number(r.latency_ms),
+      cpu_pct: r.cpu_pct === null || r.cpu_pct === undefined ? null : Number(r.cpu_pct),
+      memory_pct: r.memory_pct === null || r.memory_pct === undefined ? null : Number(r.memory_pct),
+      error_rate_pct: Number(r.error_rate_pct),
+      throughput_rps: Number(r.throughput_rps),
+    }));
 
   let consecutiveAnomalies = 0;
   for (let i = historyChronological.length - 1; i >= 0; i--) {
@@ -65,7 +69,12 @@ export async function ingestServiceTelemetry(params: {
     }
   }
 
-  let totalHealthySamples = historyChronological.filter((r) => !r.is_anomalous).length;
+  // Success-weighted availability: failed/error percentages and outage states deduct proportionally across samples
+  let availabilitySum = historyChronological.reduce((acc, r) => {
+    const err = Number(r.error_rate_pct ?? 0);
+    const sampleSuccess = err >= 90 ? 0 : Math.max(0, 100 - err);
+    return acc + sampleSuccess;
+  }, 0);
   let totalSampleCount = historyChronological.length;
 
   let latestResult = null;
@@ -89,9 +98,11 @@ export async function ingestServiceTelemetry(params: {
 
     consecutiveAnomalies = evaluation.isAnomalous ? consecutiveAnomalies + 1 : 0;
     totalSampleCount += 1;
-    if (item.service_status !== "unhealthy" && item.error_rate_pct < 50) {
-      totalHealthySamples += 1;
-    }
+    const itemSuccess =
+      item.service_status === "unhealthy"
+        ? 0
+        : Math.max(0, 100 - Number(item.error_rate_pct ?? 0));
+    availabilitySum += itemSuccess;
 
     baselineWindow.push(item);
     if (baselineWindow.length > 25) {
@@ -142,7 +153,7 @@ export async function ingestServiceTelemetry(params: {
   if (lastSample && latestResult) {
     const computedAvailability =
       totalSampleCount > 0
-        ? Number(((totalHealthySamples / totalSampleCount) * 100).toFixed(2))
+        ? Number((availabilitySum / totalSampleCount).toFixed(2))
         : 100;
 
     const nextTelemetryMode =

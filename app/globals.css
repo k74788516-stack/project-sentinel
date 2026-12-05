@@ -950,12 +950,17 @@ tbody tr:last-child td {
 .context-select {
   gap: 9px;
   margin-bottom: 15px;
+  max-width: 100%;
+  min-width: 0;
+  width: 100%;
 }
 .field {
   display: flex;
   flex-direction: column;
   gap: 6px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 input:not([type="checkbox"]),
 select {
@@ -965,6 +970,13 @@ select {
   color: var(--foreground);
   padding: 7px 9px;
   max-width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.context-select select,
+.field select,
+.field input {
+  width: 100%;
 }
 select option {
   background: var(--card);
@@ -1234,6 +1246,10 @@ footer span {
   }
 }
 @media (max-width: 960px) {
+  .top-fault-btn span,
+  .env-badge {
+    display: none;
+  }
   .stats {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -1279,7 +1295,7 @@ footer span {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
-@media (max-width: 760px) {
+@media (max-width: 780px) {
   .app-shell,
   .collapsed {
     --sidebar-width: 0px;
@@ -1712,7 +1728,7 @@ footer span {
     transform: rotate(360deg);
   }
 }
-@media (max-width: 760px) {
+@media (max-width: 780px) {
   .top-fault-btn span,
   .env-badge {
     display: none;

@@ -6,7 +6,7 @@ import {
 } from "@/lib/supabase/server";
 import { resolveWorkspaceByIngestToken } from "@/lib/sentinel/api-keys";
 import { redactSensitiveText, safeErrorResponse } from "@/lib/sentinel/security";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 
 const BatchLogsSchema = z.object({
   serviceSlug: z.string().trim().min(1).max(80),
@@ -101,7 +101,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const clientIp = req.headers.get("x-forwarded-for") ?? "local";
-  const rl = checkRateLimit(`logs:${clientIp}`, 120, 60_000);
+  const rl = await checkDistributedRateLimit(`logs:${clientIp}`, 120, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(429, "Log ingest rate limit exceeded.", "RATE_LIMITED");
   }

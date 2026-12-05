@@ -2,10 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getWorkspaceSession } from "@/lib/supabase/server";
 import { validateSafeExternalHttpsUrl } from "@/lib/sentinel/ssrf-guard";
-import { probeAndIngestService } from "@/lib/sentinel/live-probe";
 import { generateWorkspaceIngestKey } from "@/lib/sentinel/api-keys";
 import {
+  buildDomainVerificationToken,
   encryptCloudSecret,
+  generateWebhookSecret,
   sanitizeServiceForClient,
 } from "@/lib/sentinel/cloud-control";
 import { safeErrorResponse } from "@/lib/sentinel/security";
@@ -125,6 +126,12 @@ export async function POST(req: NextRequest) {
   }
 
   const { supabase, workspace, member, user } = session;
+  const validHost = validEndpointUrl ? new URL(validEndpointUrl).hostname.toLowerCase() : null;
+  const domainVerificationToken = validHost
+    ? buildDomainVerificationToken(workspace.id, validHost)
+    : null;
+  const webhookSecret = cleanWebhook ? generateWebhookSecret() : null;
+
   const slug = toSlug(name);
   const roleClass = classifyComponentRole({
     name,
@@ -146,8 +153,8 @@ export async function POST(req: NextRequest) {
       status: "healthy",
       availability: 100,
       latency_ms: validEndpointUrl ? 0 : 12,
-      cpu_pct: validEndpointUrl ? 0 : 10,
-      memory_pct: validEndpointUrl ? 0 : 20,
+      cpu_pct: validEndpointUrl ? null : 10,
+      memory_pct: validEndpointUrl ? null : 20,
       error_rate_pct: 0,
       throughput_rps: validEndpointUrl ? 0 : 40,
       replica_count: 1,
@@ -160,6 +167,18 @@ export async function POST(req: NextRequest) {
         friendly_role_label: roleClass.friendlyRoleLabel,
         architecture_summary: description?.trim() || roleClass.summary,
         connected_by: member.email,
+        ...(validHost && domainVerificationToken
+          ? {
+              domain_verified: false,
+              domain_verification_host: validHost,
+              domain_verification_token: domainVerificationToken,
+            }
+          : {}),
+        ...(webhookSecret
+          ? {
+              webhook_secret_enc: encryptCloudSecret(webhookSecret),
+            }
+          : {}),
         ...(vercelProjectId ? { vercel_project_id: vercelProjectId } : {}),
         ...(vercelTeamId ? { vercel_team_id: vercelTeamId } : {}),
         ...(vercelToken
@@ -204,15 +223,17 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Run live HTTPS probe when external URL exists (otherwise mark nominal virtual node probe)
+  // Require DNS TXT / /.well-known ownership proof before probing external domains (SSRF / abuse safety)
   const probeOutcome = validEndpointUrl
-    ? await probeAndIngestService({
-        supabase,
-        workspace,
-        service: created as MonitoredService,
-        appOrigin: req.nextUrl.origin,
-        actorName: member.display_name,
-      })
+    ? {
+        serviceId: created.id,
+        serviceName: name,
+        endpoint: validEndpointUrl,
+        httpStatus: 0,
+        measuredLatencyMs: 0,
+        healthy: true,
+        pendingVerification: true,
+      }
     : {
         serviceId: created.id,
         serviceName: name,
@@ -220,11 +241,13 @@ export async function POST(req: NextRequest) {
         httpStatus: 200,
         measuredLatencyMs: 12,
         healthy: true,
+        pendingVerification: false,
       };
 
-  // Auto-calibrate latency SLO if the newly connected healthy endpoint naturally exceeds default threshold
+  // Auto-calibrate latency SLO only after live HTTPS HTTP response measurement
   if (
     validEndpointUrl &&
+    probeOutcome.httpStatus > 0 &&
     probeOutcome.healthy &&
     probeOutcome.measuredLatencyMs >= workspace.latency_warning_threshold_ms &&
     probeOutcome.measuredLatencyMs < 4000
@@ -289,13 +312,12 @@ export async function POST(req: NextRequest) {
     actor_name: member.display_name,
     event_type: "EXTERNAL_SERVICE_CONNECTED",
     summary: validEndpointUrl
-      ? `Connected "${name}" (${validEndpointUrl}); initial probe HTTP ${probeOutcome.httpStatus} (${probeOutcome.measuredLatencyMs}ms); auto-wired ${addedPaths} path(s).`
+      ? `Registered "${name}" (${validEndpointUrl}); pending DNS TXT / .well-known domain verification; mapped ${addedPaths} path(s).`
       : `Added component "${name}" (${roleClass.friendlyRoleLabel}); auto-wired ${addedPaths} path(s).`,
     details: {
       service_id: created.id,
       slug,
-      http_status: probeOutcome.httpStatus,
-      latency_ms: probeOutcome.measuredLatencyMs,
+      domain_verified: !validEndpointUrl,
       added_paths: addedPaths,
     },
   });
@@ -311,6 +333,16 @@ export async function POST(req: NextRequest) {
     service: sanitizeServiceForClient((refreshed ?? created) as MonitoredService),
     probe: probeOutcome,
     generatedIngestKey: newIngestKey,
+    generatedWebhookSecret: webhookSecret,
+    verificationChallenge:
+      validHost && domainVerificationToken
+        ? {
+            host: validHost,
+            token: domainVerificationToken,
+            dnsTxtHost: `_sentinel-verify.${validHost}`,
+            wellKnownUrl: `https://${validHost}/.well-known/sentinel-verify.txt`,
+          }
+        : null,
     addedPaths,
   });
 }

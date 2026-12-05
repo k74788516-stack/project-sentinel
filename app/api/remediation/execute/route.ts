@@ -2,11 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getWorkspaceSession } from "@/lib/supabase/server";
 import {
+  ACTION_REGISTRY,
   applyControlledRemediationEffect,
+  evaluateActionProviderCapability,
   validateActionAllowlist,
 } from "@/lib/sentinel/remediation-registry";
 import { executeRealCloudRemediation } from "@/lib/sentinel/cloud-control";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import { isValidUuid, safeErrorResponse } from "@/lib/sentinel/security";
 import type {
   IncidentAiRawReport,
@@ -29,7 +31,7 @@ export async function POST(req: NextRequest) {
     return safeErrorResponse(403, "Operator privileges required.", "FORBIDDEN");
   }
 
-  const rl = checkRateLimit(`execute:${session.user.id}`, 20, 60_000);
+  const rl = await checkDistributedRateLimit(`execute:${session.user.id}`, 20, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(429, "Execution rate limit exceeded.", "RATE_LIMITED");
   }
@@ -93,6 +95,23 @@ export async function POST(req: NextRequest) {
     return safeErrorResponse(403, allowCheck.reason, "ACTION_REJECTED");
   }
 
+  const capability = evaluateActionProviderCapability(
+    service,
+    run.action_id as RemediationActionId,
+  );
+  if (!capability.supported) {
+    await supabase
+      .from("remediation_runs")
+      .update({
+        execution_status: "failed",
+        verification_status: "failed",
+        verification_summary: capability.reason,
+      })
+      .eq("id", run.id)
+      .eq("execution_status", "pending");
+    return safeErrorResponse(422, capability.reason, "UNSUPPORTED_OPERATION");
+  }
+
   // Atomic idempotent transition from pending -> running
   const { data: claimed, error: claimErr } = await supabase
     .from("remediation_runs")
@@ -120,138 +139,154 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  await supabase
-    .from("incidents")
-    .update({ status: "EXECUTING" })
-    .eq("id", run.incident_id);
-
-  const { patch, actionSummary } = applyControlledRemediationEffect(
-    service,
-    run.action_id as RemediationActionId,
-  );
-
-  const { data: incidentRow } = await supabase
-    .from("incidents")
-    .select("ai_raw_report")
-    .eq("id", run.incident_id)
-    .maybeSingle();
-
-  const existingRawReport = (incidentRow?.ai_raw_report ?? null) as IncidentAiRawReport | null;
-
-  const cloudProof = await executeRealCloudRemediation({
-    service,
-    actionId: run.action_id as RemediationActionId,
-    incidentId: String(run.incident_id),
-    remediationRunId: String(run.id),
-    approvedByEmail: member.email,
-    smartStrategy: existingRawReport?.smart_remediation_strategy ?? null,
-  });
-
-  const effectiveSummary = cloudProof.real_changes_applied
-    ? `${actionSummary} Cloud Action: ${cloudProof.summary}.`
-    : cloudProof.warmup_action
-      ? `${actionSummary} (${cloudProof.summary})`
-      : actionSummary;
-
-  // Preserve real telemetry metadata while clearing persistent fault on rollback/internal
-  const isExternalOnly =
-    service.telemetry_mode === "external_probe" &&
-    !service.metadata?.runtime_telemetry;
-
-  const baseMeta = {
-    ...service.metadata,
-    ...(run.action_id === "rollback_release" || !isExternalOnly
-      ? { persistent_fault: false }
-      : {}),
-  };
-
-  const finalPatch = isExternalOnly
-    ? {
-        status: "recovering" as const,
-        metadata: baseMeta,
-        last_checked_at: new Date().toISOString(),
-      }
-    : {
-        ...patch,
-        metadata: {
-          ...baseMeta,
-          ...(patch.metadata ?? {}),
-        },
-      };
-
-  await supabase
-    .from("monitored_services")
-    .update(finalPatch)
-    .eq("id", service.id);
-
-  if (existingRawReport) {
-    const updatedRaw: IncidentAiRawReport = {
-      ...existingRawReport,
-      last_execution_proof: cloudProof,
-    };
+  try {
     await supabase
       .from("incidents")
-      .update({ ai_raw_report: updatedRaw })
+      .update({ status: "EXECUTING" })
       .eq("id", run.incident_id);
-  }
 
-  const nowIso = new Date().toISOString();
+    const { patch, actionSummary } = applyControlledRemediationEffect(
+      service,
+      run.action_id as RemediationActionId,
+    );
 
-  await supabase.from("log_entries").insert({
-    workspace_id: workspace.id,
-    service_id: service.id,
-    incident_id: run.incident_id,
-    level: "INFO",
-    message: effectiveSummary,
-    request_id: `rem-${Date.now().toString(36)}`,
-    trace_id: `tr-rem-${run.id.slice(0, 8)}`,
-    metadata: {
-      action_id: run.action_id,
-      actor: member.display_name,
-      cloud_proof: cloudProof,
-    },
-    logged_at: nowIso,
-  });
+    const { data: incidentRow } = await supabase
+      .from("incidents")
+      .select("ai_raw_report")
+      .eq("id", run.incident_id)
+      .maybeSingle();
 
-  await supabase
-    .from("remediation_runs")
-    .update({
-      execution_status: "succeeded",
-      executed_at: nowIso,
-    })
-    .eq("id", run.id);
+    const existingRawReport = (incidentRow?.ai_raw_report ?? null) as IncidentAiRawReport | null;
 
-  await supabase
-    .from("incidents")
-    .update({ status: "VERIFYING" })
-    .eq("id", run.incident_id);
+    const cloudProof = await executeRealCloudRemediation({
+      service,
+      actionId: run.action_id as RemediationActionId,
+      incidentId: String(run.incident_id),
+      remediationRunId: String(run.id),
+      approvedByEmail: member.email,
+      smartStrategy: existingRawReport?.smart_remediation_strategy ?? null,
+    });
 
-  await supabase.from("audit_logs").insert({
-    workspace_id: workspace.id,
-    incident_id: run.incident_id,
-    remediation_run_id: run.id,
-    actor_id: member.user_id,
-    actor_name: member.display_name,
-    event_type: "REMEDIATION_EXECUTED",
-    summary: effectiveSummary,
-    details: {
-      action_id: run.action_id,
-      cloud_proof: cloudProof,
-      before_metrics: {
-        latency_ms: service.latency_ms,
-        cpu_pct: service.cpu_pct,
-        memory_pct: service.memory_pct,
-        error_rate_pct: service.error_rate_pct,
+    const effectiveSummary =
+      cloudProof.real_changes_applied || cloudProof.mode === "simulated"
+        ? `${actionSummary} Cloud Action: ${cloudProof.summary}.`
+        : `${actionSummary} (${cloudProof.summary})`;
+
+    const isExternalOnly =
+      service.telemetry_mode === "external_probe" &&
+      !service.metadata?.runtime_telemetry;
+
+    // Preserve persistent_fault strictly until verified rollback_release passes 3/3 verification
+    const finalPatch = isExternalOnly
+      ? {
+          status: "recovering" as const,
+          last_checked_at: new Date().toISOString(),
+        }
+      : {
+          ...patch,
+          metadata: {
+            ...service.metadata,
+            ...(patch.metadata ?? {}),
+            ...(service.metadata?.persistent_fault ? { persistent_fault: true } : {}),
+          },
+        };
+
+    await supabase
+      .from("monitored_services")
+      .update(finalPatch)
+      .eq("id", service.id);
+
+    if (existingRawReport) {
+      const updatedRaw: IncidentAiRawReport = {
+        ...existingRawReport,
+        last_execution_proof: cloudProof,
+      };
+      await supabase
+        .from("incidents")
+        .update({ ai_raw_report: updatedRaw })
+        .eq("id", run.incident_id);
+    }
+
+    const nowIso = new Date().toISOString();
+
+    await supabase.from("log_entries").insert({
+      workspace_id: workspace.id,
+      service_id: service.id,
+      incident_id: run.incident_id,
+      level: "INFO",
+      message: effectiveSummary,
+      request_id: `rem-${Date.now().toString(36)}`,
+      trace_id: `tr-rem-${run.id.slice(0, 8)}`,
+      metadata: {
+        action_id: run.action_id,
+        actor: member.display_name,
+        cloud_proof: cloudProof,
       },
-    },
-  });
+      logged_at: nowIso,
+    });
 
-  return NextResponse.json({
-    ok: true,
-    remediation_run_id: run.id,
-    action_id: run.action_id,
-    summary: effectiveSummary,
-    cloud_proof: cloudProof,
-    next_step: "verify",
-  });
+    await supabase
+      .from("remediation_runs")
+      .update({
+        execution_status: "succeeded",
+        executed_at: nowIso,
+      })
+      .eq("id", run.id);
+
+    await supabase
+      .from("incidents")
+      .update({ status: "VERIFYING" })
+      .eq("id", run.incident_id);
+
+    await supabase.from("audit_logs").insert({
+      workspace_id: workspace.id,
+      incident_id: run.incident_id,
+      remediation_run_id: run.id,
+      actor_id: member.user_id,
+      actor_name: member.display_name,
+      event_type: "REMEDIATION_EXECUTED",
+      summary: effectiveSummary,
+      details: {
+        action_id: run.action_id,
+        cloud_proof: cloudProof,
+        execution_mode: capability.executionMode,
+        action_label: ACTION_REGISTRY[run.action_id as RemediationActionId].label,
+        before_metrics: {
+          latency_ms: service.latency_ms,
+          cpu_pct: service.cpu_pct,
+          memory_pct: service.memory_pct,
+          error_rate_pct: service.error_rate_pct,
+        },
+      },
+    });
+
+    return NextResponse.json({
+      ok: true,
+      remediation_run_id: run.id,
+      action_id: run.action_id,
+      summary: effectiveSummary,
+      cloud_proof: cloudProof,
+      next_step: "verify",
+    });
+  } catch (err) {
+    await supabase
+      .from("remediation_runs")
+      .update({
+        execution_status: "failed",
+        verification_status: "failed",
+        verification_summary:
+          err instanceof Error ? err.message : "Remediation execution failed unexpectedly.",
+      })
+      .eq("id", run.id)
+      .eq("execution_status", "running");
+    await supabase
+      .from("incidents")
+      .update({ status: "FAILED" })
+      .eq("id", run.incident_id);
+    return safeErrorResponse(
+      500,
+      err instanceof Error ? err.message : "Execution failed unexpectedly.",
+      "EXECUTION_ERROR",
+    );
+  }
 }

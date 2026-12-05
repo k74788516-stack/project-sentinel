@@ -189,7 +189,13 @@ const TopologyServiceNode = memo(function TopologyServiceNode({
         </span>
         <span>
           <small>CPU</small>
-          <b>{isVirtual ? "Virtual" : `${Math.round(service.cpu_pct)}%`}</b>
+          <b>
+            {isVirtual
+              ? "Virtual"
+              : service.cpu_pct === null
+                ? "N/A"
+                : `${Math.round(service.cpu_pct)}%`}
+          </b>
         </span>
         <span>
           <small>Paths</small>
@@ -617,7 +623,7 @@ export function TopologyView({
   );
 
   useEffect(() => {
-    if (data.services.length < 2 || data.dependencies.length > 0) return;
+    if (data.operator.role === "viewer" || data.services.length < 2 || data.dependencies.length > 0) return;
     const signature = `${data.workspace.id}:${data.services.map((s) => s.id).sort().join(",")}`;
     const storageKey = `sentinel-autowired:${signature}`;
     if (autoWiredSessionRef.current === signature) return;
@@ -654,7 +660,7 @@ export function TopologyView({
     return () => {
       cancelled = true;
     };
-  }, [data.workspace.id, data.services, data.dependencies.length, notify, onRefreshDashboard]);
+  }, [data.workspace.id, data.services, data.dependencies.length, data.operator.role, notify, onRefreshDashboard]);
 
   // Persist dragged node position
   const handleNodeDragStop = useCallback(
@@ -1239,8 +1245,9 @@ export function TopologyView({
             <div>
               <small>CPU / Memory</small>
               <b>
-                {Math.round(selectedService.cpu_pct)}% /{" "}
-                {Math.round(selectedService.memory_pct)}%
+                {selectedService.cpu_pct === null || selectedService.memory_pct === null
+                  ? "Agent N/A"
+                  : `${Math.round(selectedService.cpu_pct)}% / ${Math.round(selectedService.memory_pct)}%`}
               </b>
             </div>
             <div>

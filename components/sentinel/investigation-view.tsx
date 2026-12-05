@@ -37,6 +37,7 @@ export function InvestigationView({
   onNavigate,
   onNotify,
   onOpenChat,
+  canOperate = true,
 }: {
   incidents: IncidentRecord[];
   selectedIncidentId: string;
@@ -45,6 +46,7 @@ export function InvestigationView({
   onNavigate: (p: SentinelPage) => void;
   onNotify: (kind: "success" | "error" | "info", message: string) => void;
   onOpenChat?: () => void;
+  canOperate?: boolean;
 }) {
   const [bundle, setBundle] = useState<IncidentBundle | null>(null);
   const [running, setRunning] = useState(false);
@@ -96,7 +98,7 @@ export function InvestigationView({
           setShowAllLogs(false);
           const persisted = payload.incident.ai_raw_report?.history_analysis ?? null;
           setHistoryAnalysis(persisted);
-          if (!persisted && !autoAnalyzedRef.current.has(payload.incident.id)) {
+          if (canOperate && !persisted && !autoAnalyzedRef.current.has(payload.incident.id)) {
             autoAnalyzedRef.current.add(payload.incident.id);
             void runHistoryAnalysis(payload.incident.id);
           }
@@ -106,7 +108,7 @@ export function InvestigationView({
     return () => {
       active = false;
     };
-  }, [selectedIncidentId, runHistoryAnalysis]);
+  }, [selectedIncidentId, runHistoryAnalysis, canOperate]);
 
   async function runGeminiRca() {
     if (!selectedIncidentId) return;
@@ -347,8 +349,10 @@ export function InvestigationView({
                 <div>
                   <small>Observed CPU / Mem</small>
                   <b>
-                    {bundle.service.telemetry_mode === "external_probe" &&
-                    !bundle.service.metadata?.runtime_telemetry
+                    {bundle.service.cpu_pct === null ||
+                    bundle.service.memory_pct === null ||
+                    (bundle.service.telemetry_mode === "external_probe" &&
+                      !bundle.service.metadata?.runtime_telemetry)
                       ? "Agent N/A"
                       : `${Math.round(bundle.service.cpu_pct)}% / ${Math.round(bundle.service.memory_pct)}%`}
                   </b>

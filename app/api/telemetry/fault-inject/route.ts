@@ -6,7 +6,7 @@ import {
   FaultScenarioIdSchema,
 } from "@/lib/sentinel/fault-scenarios";
 import { ingestServiceTelemetry } from "@/lib/sentinel/telemetry-ingest";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 import type { MonitoredService } from "@/lib/sentinel/types";
 
@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
     return safeErrorResponse(403, "Operator role required for fault injection.", "FORBIDDEN");
   }
 
-  const rl = checkRateLimit(`fault:${session.user.id}`, 30, 60_000);
+  const rl = await checkDistributedRateLimit(`fault:${session.user.id}`, 30, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(429, "Fault injection rate limit exceeded.", "RATE_LIMITED");
   }

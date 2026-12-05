@@ -6,20 +6,21 @@ export interface VerificationSampleCheck {
   sample: number;
   healthy: boolean;
   latency_ms: number;
-  cpu_pct: number;
-  memory_pct: number;
+  cpu_pct: number | null;
+  memory_pct: number | null;
   error_rate_pct: number;
   reason?: string;
 }
 
 export interface VerificationOutcome {
   passed: boolean;
+  awaitingRollout?: boolean;
   consecutiveHealthyCount: number;
   checks: VerificationSampleCheck[];
   afterMetrics: {
     latency_ms: number;
-    cpu_pct: number;
-    memory_pct: number;
+    cpu_pct: number | null;
+    memory_pct: number | null;
     error_rate_pct: number;
     availability: number;
   };
@@ -52,12 +53,18 @@ export function evaluateRecoveryVerification(params: {
       i === 1 && typeof liveProbeLatencyMs === "number" && !persistentFault
         ? Number(Math.max(12, Math.min(service.latency_ms + jitter, liveProbeLatencyMs + service.latency_ms * 0.35)).toFixed(1))
         : Number(Math.max(12, service.latency_ms + jitter).toFixed(1));
-    const sampleCpu = Number(Math.max(10, service.cpu_pct + (i - 2) * 1.1).toFixed(1));
-    const sampleMem = Number(Math.max(20, service.memory_pct + (i - 2) * 0.6).toFixed(1));
+    const sampleCpu =
+      service.cpu_pct === null
+        ? null
+        : Number(Math.max(10, service.cpu_pct + (i - 2) * 1.1).toFixed(1));
+    const sampleMem =
+      service.memory_pct === null
+        ? null
+        : Number(Math.max(20, service.memory_pct + (i - 2) * 0.6).toFixed(1));
     const sampleErr = Number(Math.max(0, service.error_rate_pct).toFixed(3));
 
     const failures: string[] = [];
-    if (persistentFault || service.status === "unhealthy") {
+    if ((persistentFault && actionId !== "rollback_release") || service.status === "unhealthy") {
       failures.push("service health state did not clear");
     }
     if (liveProbeOk === false) {
@@ -66,10 +73,10 @@ export function evaluateRecoveryVerification(params: {
     if (sampleLat >= thresholds.latencyWarningMs) {
       failures.push(`latency ${sampleLat}ms >= ${thresholds.latencyWarningMs}ms`);
     }
-    if (sampleCpu >= thresholds.cpuWarningPct) {
+    if (sampleCpu !== null && sampleCpu >= thresholds.cpuWarningPct) {
       failures.push(`CPU ${sampleCpu}% >= ${thresholds.cpuWarningPct}%`);
     }
-    if (sampleMem >= thresholds.memoryWarningPct) {
+    if (sampleMem !== null && sampleMem >= thresholds.memoryWarningPct) {
       failures.push(`memory ${sampleMem}% >= ${thresholds.memoryWarningPct}%`);
     }
     if (sampleErr >= thresholds.errorRateWarningPct) {
@@ -112,7 +119,7 @@ export function evaluateRecoveryVerification(params: {
       availability: passed ? 99.96 : Math.min(99.1, service.availability),
     },
     summary: passed
-      ? `Verification passed: 3/3 consecutive post-remediation probes healthy (latency ${last.latency_ms}ms, CPU ${last.cpu_pct}%, errors ${last.error_rate_pct}%).`
+      ? `Verification passed: 3/3 consecutive post-remediation probes healthy (latency ${last.latency_ms}ms, CPU ${last.cpu_pct ?? "Agent N/A"}${last.cpu_pct === null ? "" : "%"}, errors ${last.error_rate_pct}%).`
       : `Verification failed (${consecutiveHealthy}/3 healthy samples): ${checks.find((c) => !c.healthy)?.reason ?? "threshold breach persists"}. Recommend fallback action "${alternativeActionId}" with fresh operator approval.`,
     alternativeActionId,
   };

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getWorkspaceSession } from "@/lib/supabase/server";
 import { runAutoFixWorkflow } from "@/lib/sentinel/auto-fix";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 
 export const maxDuration = 60;
@@ -22,7 +22,7 @@ export async function POST(
     );
   }
 
-  const rl = checkRateLimit(`autofix:${session.user.id}`, 20, 60_000);
+  const rl = await checkDistributedRateLimit(`autofix:${session.user.id}`, 20, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(429, "Auto-Fix rate limit exceeded.", "RATE_LIMITED");
   }

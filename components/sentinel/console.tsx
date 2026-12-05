@@ -314,8 +314,10 @@ export function SentinelConsole({
     [notify, refreshDashboard],
   );
 
+  const canOperate = data ? data.operator.role !== "viewer" : false;
+
   useEffect(() => {
-    if (!authenticated) return;
+    if (!authenticated || !canOperate) return;
     if (liveStream) {
       const timer = setInterval(() => {
         void runProbeAll(true);
@@ -328,7 +330,7 @@ export function SentinelConsole({
       }, 30_000);
       return () => clearInterval(timer);
     }
-  }, [authenticated, autoProbe, liveStream, runProbeAll]);
+  }, [authenticated, canOperate, autoProbe, liveStream, runProbeAll]);
 
   function toggleLiveStream() {
     const next = !liveStream;
@@ -379,7 +381,7 @@ export function SentinelConsole({
   }
 
   useEffect(() => {
-    if (!authenticated || !autonomousSelfHeal || !data) return;
+    if (!authenticated || !canOperate || !autonomousSelfHeal || !data) return;
     const openIncidents = data.incidents.filter((i) =>
       ["DETECTED", "INVESTIGATING", "AWAITING_APPROVAL"].includes(i.status),
     );
@@ -435,7 +437,7 @@ export function SentinelConsole({
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [authenticated, autonomousSelfHeal, data, notify, refreshDashboard]);
+  }, [authenticated, canOperate, autonomousSelfHeal, data, notify, refreshDashboard]);
 
   const handleAutoFixIncident = useCallback(
     async (incidentId: string): Promise<boolean> => {
@@ -447,6 +449,8 @@ export function SentinelConsole({
         const json = (await res.json()) as {
           ok?: boolean;
           passed?: boolean;
+          inProgress?: boolean;
+          pendingRollout?: boolean;
           incidentCode?: string;
           actionId?: string;
           mttrSeconds?: number;
@@ -463,10 +467,16 @@ export function SentinelConsole({
             "success",
             `${json.incidentCode} auto-fixed via ${json.actionId} (${json.mttrSeconds ?? 0}s MTTR).`,
           );
+        } else if (json.pendingRollout || json.inProgress) {
+          notify(
+            "info",
+            json.summary ||
+              `${json.incidentCode} remediation rollout is waiting for deployment readiness.`,
+          );
         } else {
           notify(
             "info",
-            `${json.incidentCode}: verification did not clear (${json.summary}). Staged fallback "${json.alternativeActionId}".`,
+            `${json.incidentCode}: verification did not clear (${json.summary}).${json.alternativeActionId ? ` Staged fallback "${json.alternativeActionId}".` : ""}`,
           );
         }
         await refreshDashboard();
@@ -876,6 +886,7 @@ export function SentinelConsole({
                 onNavigate={navigate}
                 onNotify={notify}
                 onOpenChat={() => setChatOpen(true)}
+                canOperate={canOperate}
               />
             )}
 

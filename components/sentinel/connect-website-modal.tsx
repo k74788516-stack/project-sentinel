@@ -10,9 +10,17 @@ interface ConnectResult {
     httpStatus: number;
     measuredLatencyMs: number;
     healthy: boolean;
+    pendingVerification?: boolean;
     errorMessage?: string;
   };
   generatedIngestKey: string | null;
+  generatedWebhookSecret?: string | null;
+  verificationChallenge?: {
+    host: string;
+    token: string;
+    dnsTxtHost: string;
+    wellKnownUrl: string;
+  } | null;
   addedPaths?: number;
 }
 
@@ -70,7 +78,9 @@ export function ConnectWebsiteModal({
           : "";
       onNotify(
         json.probe.healthy ? "success" : "info",
-        `Added "${json.service.name}" — HTTP ${json.probe.httpStatus} (${json.probe.measuredLatencyMs}ms).${pathText}`,
+        json.probe.pendingVerification
+          ? `Registered "${json.service.name}". Complete domain ownership verification in Services to begin probing.${pathText}`
+          : `Added "${json.service.name}" — HTTP ${json.probe.httpStatus} (${json.probe.measuredLatencyMs}ms).${pathText}`,
       );
       await onConnected(json.service.id);
     } finally {
@@ -229,8 +239,10 @@ await fetch("${origin}/api/telemetry/metrics", {
           <button type="submit" className="primary" disabled={submitting}>
             <Globe size={14} />
             {submitting
-              ? "Probing endpoint & registering…"
-              : "Connect Website & Run Live Probe"}
+              ? "Registering service…"
+              : endpointUrl.trim()
+                ? "Connect Service & Issue Verification Token"
+                : "Add Internal Component"}
           </button>
         </form>
       ) : (
@@ -241,12 +253,68 @@ await fetch("${origin}/api/telemetry/metrics", {
               <b className="mono">{result.service.slug}</b>
             </div>
             <div>
-              <small>Initial Live Probe</small>
+              <small>Probe Status</small>
               <b className={result.probe.healthy ? "green" : "red"}>
-                HTTP {result.probe.httpStatus} · {result.probe.measuredLatencyMs}ms
+                {result.probe.pendingVerification
+                  ? "Pending Domain Verification"
+                  : `HTTP ${result.probe.httpStatus} · ${result.probe.measuredLatencyMs}ms`}
               </b>
             </div>
           </div>
+
+          {result.verificationChallenge && (
+            <div className="code full-width stack">
+              <div className="panel-head full-width">
+                <div className="inline">
+                  <ShieldCheck size={14} className="amber" />
+                  <strong>Domain Ownership Proof Required Before Probing</strong>
+                </div>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() =>
+                    copyText("verifyToken", result.verificationChallenge!.token)
+                  }
+                >
+                  {copied === "verifyToken" ? <Check size={13} /> : <Copy size={13} />}
+                  {copied === "verifyToken" ? "Copied Token" : "Copy Token"}
+                </button>
+              </div>
+              <small className="muted mono">
+                Option 1 — DNS TXT record at{" "}
+                <strong>{result.verificationChallenge.dnsTxtHost}</strong>
+                <br />
+                Option 2 — Plain text at{" "}
+                <strong>{result.verificationChallenge.wellKnownUrl}</strong>
+                <br />
+                Value: <strong>{result.verificationChallenge.token}</strong>
+              </small>
+            </div>
+          )}
+
+          {result.generatedWebhookSecret && (
+            <div className="code full-width stack">
+              <div className="panel-head full-width">
+                <div className="inline">
+                  <KeyRound size={14} className="purple" />
+                  <strong>Webhook HMAC-SHA256 Signing Secret (shown once)</strong>
+                </div>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() =>
+                    copyText("whSecret", result.generatedWebhookSecret!)
+                  }
+                >
+                  {copied === "whSecret" ? <Check size={13} /> : <Copy size={13} />}
+                  {copied === "whSecret" ? "Copied Secret" : "Copy Secret"}
+                </button>
+              </div>
+              <span className="mono" style={{ wordBreak: "break-all" }}>
+                {result.generatedWebhookSecret}
+              </span>
+            </div>
+          )}
 
           {result.generatedIngestKey && (
             <div className="code full-width stack">

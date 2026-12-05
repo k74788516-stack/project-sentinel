@@ -41,7 +41,7 @@ import {
 import {
   AUTONOMOUS_ESCALATION_DELAY_MS,
   filterEligibleEscalationIncidents,
-} from "@/app/api/incidents/auto-escalate/route";
+} from "@/lib/sentinel/auto-fix";
 import {
   decryptCloudSecret,
   encryptCloudSecret,

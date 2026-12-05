@@ -6,7 +6,7 @@ import {
 } from "@/lib/supabase/server";
 import { resolveWorkspaceByIngestToken } from "@/lib/sentinel/api-keys";
 import { ingestServiceTelemetry } from "@/lib/sentinel/telemetry-ingest";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 import type { MonitoredService, WorkspaceConfig } from "@/lib/sentinel/types";
 
@@ -17,8 +17,8 @@ const BatchMetricsSchema = z.object({
     .array(
       z.object({
         latency_ms: z.number().min(0).max(60_000),
-        cpu_pct: z.number().min(0).max(100),
-        memory_pct: z.number().min(0).max(100),
+        cpu_pct: z.number().min(0).max(100).nullable().optional().default(null),
+        memory_pct: z.number().min(0).max(100).nullable().optional().default(null),
         error_rate_pct: z.number().min(0).max(100),
         throughput_rps: z.number().min(0).max(1_000_000).default(0),
         service_status: z
@@ -43,7 +43,7 @@ function extractIngestToken(req: NextRequest): string | null {
 
 export async function POST(req: NextRequest) {
   const clientIp = req.headers.get("x-forwarded-for") ?? "local";
-  const rl = checkRateLimit(`metrics:${clientIp}`, 120, 60_000);
+  const rl = await checkDistributedRateLimit(`metrics:${clientIp}`, 120, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(429, "Telemetry ingest rate limit exceeded.", "RATE_LIMITED");
   }
@@ -117,7 +117,7 @@ export async function POST(req: NextRequest) {
     samples: parsed.data.samples.map((s) => ({
       ...s,
       source: "telemetry_api",
-      mark_runtime_telemetry: true,
+      mark_runtime_telemetry: s.cpu_pct !== null || s.memory_pct !== null,
     })),
     actorName,
   });

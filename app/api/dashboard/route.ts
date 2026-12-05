@@ -165,18 +165,24 @@ export async function GET(req: NextRequest) {
       hasAnomaly: false,
     };
     const isProbeOnly = probeOnlyServiceIds.has(String(m.service_id));
-    const cpuVal = Number(m.cpu_pct);
-    const memVal = Number(m.memory_pct);
+    const hasCpu = m.cpu_pct !== null && m.cpu_pct !== undefined;
+    const hasMem = m.memory_pct !== null && m.memory_pct !== undefined;
+    const cpuVal = hasCpu ? Number(m.cpu_pct) : 0;
+    const memVal = hasMem ? Number(m.memory_pct) : 0;
     const latVal = Number(m.latency_ms);
     const errVal = Number(m.error_rate_pct);
 
-    if (!isProbeOnly || cpuVal > 0 || memVal > 0) {
-      cur.cpuSum += cpuVal;
-      cur.cpuCount += 1;
-      cur.cpuMax = Math.max(cur.cpuMax, cpuVal);
-      cur.memSum += memVal;
-      cur.memCount += 1;
-      cur.memMax = Math.max(cur.memMax, memVal);
+    if ((!isProbeOnly && (hasCpu || hasMem)) || (hasCpu && cpuVal > 0) || (hasMem && memVal > 0)) {
+      if (hasCpu) {
+        cur.cpuSum += cpuVal;
+        cur.cpuCount += 1;
+        cur.cpuMax = Math.max(cur.cpuMax, cpuVal);
+      }
+      if (hasMem) {
+        cur.memSum += memVal;
+        cur.memCount += 1;
+        cur.memMax = Math.max(cur.memMax, memVal);
+      }
     }
     cur.latSum += latVal;
     cur.latMax = Math.max(cur.latMax, latVal);
@@ -194,14 +200,20 @@ export async function GET(req: NextRequest) {
     .sort((a, b) => a[0].localeCompare(b[0]))
     .slice(-40)
     .map(([, b]) => {
-      const avgCpu = b.cpuCount > 0 ? b.cpuSum / b.cpuCount : 0;
-      const avgMem = b.memCount > 0 ? b.memSum / b.memCount : 0;
+      const avgCpu = b.cpuCount > 0 ? b.cpuSum / b.cpuCount : null;
+      const avgMem = b.memCount > 0 ? b.memSum / b.memCount : null;
       const avgLat = b.latSum / b.count;
       const avgErr = b.errSum / b.count;
       return {
         time: b.time,
-        CPU: Number((b.hasAnomaly ? b.cpuMax : avgCpu).toFixed(1)),
-        Memory: Number((b.hasAnomaly ? b.memMax : avgMem).toFixed(1)),
+        CPU:
+          avgCpu === null
+            ? null
+            : Number((b.hasAnomaly ? b.cpuMax : avgCpu).toFixed(1)),
+        Memory:
+          avgMem === null
+            ? null
+            : Number((b.hasAnomaly ? b.memMax : avgMem).toFixed(1)),
         Latency: Math.round(b.hasAnomaly ? b.latMax : avgLat),
         Errors: Number((b.hasAnomaly ? b.errMax : avgErr).toFixed(2)),
         Throughput: Math.round(b.rpsSum),

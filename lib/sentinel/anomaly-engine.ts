@@ -9,8 +9,8 @@ export interface AnomalyThresholds {
 
 export interface TelemetrySampleInput {
   latency_ms: number;
-  cpu_pct: number;
-  memory_pct: number;
+  cpu_pct: number | null;
+  memory_pct: number | null;
   error_rate_pct: number;
   throughput_rps: number;
   service_status?: ServiceStatus;
@@ -94,11 +94,15 @@ export function evaluateSampleAnomalies(params: {
     8,
   );
   const cpuStats = computeMetricStats(
-    recentBaseline.map((s) => s.cpu_pct),
+    recentBaseline
+      .map((s) => s.cpu_pct)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v)),
     4,
   );
   const memStats = computeMetricStats(
-    recentBaseline.map((s) => s.memory_pct),
+    recentBaseline
+      .map((s) => s.memory_pct)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v)),
     4,
   );
   const errStats = computeMetricStats(
@@ -122,7 +126,7 @@ export function evaluateSampleAnomalies(params: {
 
   const checks: Array<{
     metric_name: DetectedDeviation["metric_name"];
-    observed: number;
+    observed: number | null;
     threshold: number;
     stats: MetricBaseline;
     label: string;
@@ -136,22 +140,30 @@ export function evaluateSampleAnomalies(params: {
       label: "response latency",
       unit: "ms",
     },
-    {
-      metric_name: "cpu_pct",
-      observed: sample.cpu_pct,
-      threshold: thresholds.cpuWarningPct,
-      stats: cpuStats,
-      label: "CPU utilization",
-      unit: "%",
-    },
-    {
-      metric_name: "memory_pct",
-      observed: sample.memory_pct,
-      threshold: thresholds.memoryWarningPct,
-      stats: memStats,
-      label: "memory utilization",
-      unit: "%",
-    },
+    ...(sample.cpu_pct !== null && sample.cpu_pct !== undefined
+      ? [
+          {
+            metric_name: "cpu_pct" as const,
+            observed: sample.cpu_pct,
+            threshold: thresholds.cpuWarningPct,
+            stats: cpuStats,
+            label: "CPU utilization",
+            unit: "%",
+          },
+        ]
+      : []),
+    ...(sample.memory_pct !== null && sample.memory_pct !== undefined
+      ? [
+          {
+            metric_name: "memory_pct" as const,
+            observed: sample.memory_pct,
+            threshold: thresholds.memoryWarningPct,
+            stats: memStats,
+            label: "memory utilization",
+            unit: "%",
+          },
+        ]
+      : []),
     {
       metric_name: "error_rate_pct",
       observed: sample.error_rate_pct,
@@ -163,6 +175,7 @@ export function evaluateSampleAnomalies(params: {
   ];
 
   for (const c of checks) {
+    if (c.observed === null || c.observed === undefined) continue;
     const zScore = Number(
       ((c.observed - c.stats.mean) / Math.max(0.01, c.stats.stdDev)).toFixed(3),
     );

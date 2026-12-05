@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
+import dns from "node:dns/promises";
 import { validateSafeExternalHttpsUrl, executeSafeHttpsProbe } from "./ssrf-guard";
-import { ACTION_REGISTRY } from "./remediation-registry";
+import {
+  ACTION_REGISTRY,
+  evaluateActionProviderCapability,
+} from "./remediation-registry";
 import { redactSensitiveText } from "./security";
 import type { AnomalyThresholds } from "./anomaly-engine";
 import type { IncidentBundle } from "./incident-loader";
@@ -11,10 +15,25 @@ import type {
   SmartRemediationStrategy,
 } from "./types";
 
-function getEncryptionKey(): Buffer {
+function getCandidateEncryptionSecrets(): string[] {
+  return Array.from(
+    new Set(
+      [
+        process.env.SENTINEL_ENCRYPTION_KEY?.trim(),
+        process.env.SUPABASE_SECRET_KEY?.trim(),
+        process.env.SENTINEL_INGEST_TOKEN?.trim(),
+        "project-sentinel-local-encryption-fallback",
+      ].filter((v): v is string => Boolean(v)),
+    ),
+  );
+}
+
+function getEncryptionKey(secretOverride?: string): Buffer {
   const secret =
-    process.env.SUPABASE_SECRET_KEY ||
-    process.env.SENTINEL_INGEST_TOKEN ||
+    secretOverride ||
+    process.env.SENTINEL_ENCRYPTION_KEY?.trim() ||
+    process.env.SUPABASE_SECRET_KEY?.trim() ||
+    process.env.SENTINEL_INGEST_TOKEN?.trim() ||
     "project-sentinel-local-encryption-fallback";
   return crypto.createHash("sha256").update(secret).digest();
 }
@@ -28,24 +47,155 @@ export function encryptCloudSecret(plain: string): string {
 }
 
 export function decryptCloudSecret(payload: string): string | null {
-  try {
-    if (!payload.startsWith("v1:")) return null;
-    const [, ivHex, tagHex, cipherHex] = payload.split(":");
-    if (!ivHex || !tagHex || !cipherHex) return null;
-    const decipher = crypto.createDecipheriv(
-      "aes-256-gcm",
-      getEncryptionKey(),
-      Buffer.from(ivHex, "hex"),
-    );
-    decipher.setAuthTag(Buffer.from(tagHex, "hex"));
-    const clear = Buffer.concat([
-      decipher.update(Buffer.from(cipherHex, "hex")),
-      decipher.final(),
-    ]);
-    return clear.toString("utf8");
-  } catch {
-    return null;
+  if (!payload.startsWith("v1:")) return null;
+  const [, ivHex, tagHex, cipherHex] = payload.split(":");
+  if (!ivHex || !tagHex || !cipherHex) return null;
+
+  for (const secret of getCandidateEncryptionSecrets()) {
+    try {
+      const decipher = crypto.createDecipheriv(
+        "aes-256-gcm",
+        getEncryptionKey(secret),
+        Buffer.from(ivHex, "hex"),
+      );
+      decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+      const clear = Buffer.concat([
+        decipher.update(Buffer.from(cipherHex, "hex")),
+        decipher.final(),
+      ]);
+      return clear.toString("utf8");
+    } catch {
+      // Try next rotation secret candidate for backwards compatibility
+    }
   }
+  return null;
+}
+
+export function generateWebhookSecret(): string {
+  return `snt_whsec_${crypto.randomBytes(24).toString("hex")}`;
+}
+
+export function signWebhookPayload(params: {
+  secret: string;
+  rawBody: string;
+  timestampSeconds?: number;
+}): { timestamp: string; signature: string } {
+  const timestamp = String(params.timestampSeconds ?? Math.floor(Date.now() / 1000));
+  const hmac = crypto
+    .createHmac("sha256", params.secret)
+    .update(`${timestamp}.${params.rawBody}`)
+    .digest("hex");
+  return { timestamp, signature: `sha256=${hmac}` };
+}
+
+/**
+ * Receiver-side HMAC-SHA256 verification helper using timing-safe comparison & replay window guard.
+ */
+export function verifyWebhookHmacSignature(params: {
+  secret: string;
+  rawBody: string;
+  timestampHeader: string | null | undefined;
+  signatureHeader: string | null | undefined;
+  maxAgeSeconds?: number;
+  nowSeconds?: number;
+}): { valid: boolean; reason?: string } {
+  const ts = Number(params.timestampHeader ?? "");
+  const nowSec = params.nowSeconds ?? Math.floor(Date.now() / 1000);
+  const maxAge = params.maxAgeSeconds ?? 300;
+  if (!Number.isFinite(ts) || Math.abs(nowSec - ts) > maxAge) {
+    return { valid: false, reason: "Expired or missing X-Sentinel-Timestamp." };
+  }
+  const sig = params.signatureHeader?.trim() || "";
+  if (!sig.startsWith("sha256=")) {
+    return { valid: false, reason: "Missing sha256= X-Sentinel-Signature-256 header." };
+  }
+  const expected = signWebhookPayload({
+    secret: params.secret,
+    rawBody: params.rawBody,
+    timestampSeconds: ts,
+  }).signature;
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { valid: false, reason: "Invalid webhook HMAC signature." };
+  }
+  return { valid: true };
+}
+
+export function buildDomainVerificationToken(
+  workspaceId: string,
+  hostname: string,
+): string {
+  const baseSecret =
+    process.env.SENTINEL_ENCRYPTION_KEY?.trim() ||
+    process.env.SUPABASE_SECRET_KEY?.trim() ||
+    process.env.SENTINEL_INGEST_TOKEN?.trim() ||
+    "sentinel-domain-verify";
+  const digest = crypto
+    .createHmac("sha256", baseSecret)
+    .update(`${workspaceId}:${hostname.toLowerCase()}`)
+    .digest("hex")
+    .slice(0, 28);
+  return `sentinel-verify=${digest}`;
+}
+
+export async function verifyDomainOwnership(params: {
+  endpointUrl: string;
+  expectedToken: string;
+}): Promise<{
+  verified: boolean;
+  host: string;
+  method?: "dns_txt" | "well_known";
+  reason?: string;
+}> {
+  const urlCheck = await validateSafeExternalHttpsUrl(params.endpointUrl);
+  if (!urlCheck.valid) {
+    return { verified: false, host: "", reason: urlCheck.reason };
+  }
+  const host = urlCheck.url.hostname.toLowerCase();
+  const token = params.expectedToken.trim();
+
+  // 1. Check DNS TXT records on _sentinel-verify.<host> or <host>
+  for (const txtHost of [`_sentinel-verify.${host}`, host]) {
+    try {
+      const records = await dns.resolveTxt(txtHost);
+      const flattened = records.map((chunks) => chunks.join("").trim());
+      if (flattened.some((val) => val === token || val.includes(token))) {
+        return { verified: true, host, method: "dns_txt" };
+      }
+    } catch {
+      // Fall through to HTTP well-known verification
+    }
+  }
+
+  // 2. Check HTTPS well-known challenge file (SSRF-guarded, no blind cross-origin redirects)
+  const challengeUrl = `https://${host}/.well-known/sentinel-verify.txt`;
+  const challengeCheck = await validateSafeExternalHttpsUrl(challengeUrl);
+  if (challengeCheck.valid) {
+    try {
+      const res = await fetch(challengeCheck.url.toString(), {
+        method: "GET",
+        redirect: "manual",
+        cache: "no-store",
+        signal: AbortSignal.timeout(6000),
+        headers: { "User-Agent": "ProjectSentinel-DomainVerifier/1.0" },
+      });
+      if (res.ok) {
+        const txt = (await res.text()).trim();
+        if (txt === token || txt.split(/\r?\n/).some((line) => line.trim() === token)) {
+          return { verified: true, host, method: "well_known" };
+        }
+      }
+    } catch {
+      // Verification file unreachable or mismatch
+    }
+  }
+
+  return {
+    verified: false,
+    host,
+    reason: `Ownership token "${token}" was not found in DNS TXT (_sentinel-verify.${host}) or https://${host}/.well-known/sentinel-verify.txt.`,
+  };
 }
 
 /**
@@ -54,9 +204,11 @@ export function decryptCloudSecret(payload: string): string | null {
 export function sanitizeServiceForClient(service: MonitoredService): MonitoredService {
   const meta = { ...(service.metadata ?? {}) };
   const hasEncryptedToken = typeof meta.vercel_token_enc === "string" && meta.vercel_token_enc.length > 0;
+  const hasWebhookSecret = typeof meta.webhook_secret_enc === "string" && meta.webhook_secret_enc.length > 0;
   const projectId = typeof meta.vercel_project_id === "string" ? meta.vercel_project_id : null;
   const tokenHint = typeof meta.vercel_token_hint === "string" ? meta.vercel_token_hint : null;
   delete meta.vercel_token_enc;
+  delete meta.webhook_secret_enc;
 
   return {
     ...service,
@@ -64,6 +216,9 @@ export function sanitizeServiceForClient(service: MonitoredService): MonitoredSe
       ...meta,
       vercel_configured: Boolean(
         projectId && (hasEncryptedToken || process.env.VERCEL_CONTROL_TOKEN),
+      ),
+      webhook_signing_configured: Boolean(
+        hasWebhookSecret || process.env.SENTINEL_WEBHOOK_SECRET || process.env.SENTINEL_INGEST_TOKEN,
       ),
       ...(tokenHint ? { vercel_token_hint: tokenHint } : {}),
     },
@@ -81,6 +236,30 @@ export function sanitizeBundleForClient(bundle: IncidentBundle): IncidentBundle 
   };
 }
 
+export async function checkVercelDeploymentStatus(params: {
+  deploymentId: string;
+  token: string;
+  teamId?: string | null;
+}): Promise<string> {
+  const qs = params.teamId ? `?teamId=${encodeURIComponent(params.teamId)}` : "";
+  try {
+    const res = await fetch(
+      `https://api.vercel.com/v13/deployments/${encodeURIComponent(params.deploymentId)}${qs}`,
+      {
+        headers: { Authorization: `Bearer ${params.token}` },
+        signal: AbortSignal.timeout(5000),
+      },
+    );
+    if (res.ok) {
+      const json = (await res.json()) as { readyState?: string; status?: string };
+      return json.readyState || json.status || "UNKNOWN";
+    }
+  } catch {
+    // Query transient failure
+  }
+  return "UNKNOWN";
+}
+
 export async function verifyExternalServiceRecovery(params: {
   service: MonitoredService;
   actionId: RemediationActionId;
@@ -88,22 +267,80 @@ export async function verifyExternalServiceRecovery(params: {
   thresholds: AnomalyThresholds;
   cloudProof?: CloudExecutionProof | null;
 }) {
-  const { service, actionId, incidentTitle, thresholds, cloudProof } = params;
+  const { service, actionId, thresholds, cloudProof } = params;
   const endpointUrl = service.endpoint_url!;
   const isPersistentFault = Boolean(service.metadata?.persistent_fault);
-  const isLatencyOrOutageFault = /latency|outage|unhealthy|timeout|failure/i.test(
-    incidentTitle,
-  );
+
+  // Guard 1: Hold verification whenever deployment rollout is still QUEUED/BUILDING
+  const pendingDeploymentId = cloudProof?.vercel_action?.deployment_id;
+  let currentReadyState = cloudProof?.vercel_action?.ready_state;
+  if (cloudProof?.pending_rollout || (pendingDeploymentId && currentReadyState && currentReadyState !== "READY")) {
+    const vTok = getVercelTokenForService(service);
+    if (pendingDeploymentId && vTok) {
+      const vercelTeamId =
+        typeof service.metadata?.vercel_team_id === "string"
+          ? service.metadata.vercel_team_id.trim()
+          : null;
+      currentReadyState = await checkVercelDeploymentStatus({
+        deploymentId: pendingDeploymentId,
+        token: vTok,
+        teamId: vercelTeamId,
+      });
+    }
+
+    if (currentReadyState === "ERROR" || currentReadyState === "CANCELED") {
+      return {
+        lastHttpStatus: null,
+        outcome: {
+          passed: false,
+          awaitingRollout: false,
+          consecutiveHealthyCount: 0,
+          checks: [],
+          afterMetrics: {
+            latency_ms: Number(service.latency_ms),
+            cpu_pct: service.cpu_pct,
+            memory_pct: service.memory_pct,
+            error_rate_pct: Number(service.error_rate_pct),
+            availability: 0,
+          },
+          summary: `Verification failed: Vercel deployment ${pendingDeploymentId} ended with state "${currentReadyState}".`,
+          alternativeActionId: ACTION_REGISTRY[actionId].alternative_fallback,
+        },
+      };
+    }
+
+    if (currentReadyState !== "READY") {
+      return {
+        lastHttpStatus: null,
+        outcome: {
+          passed: false,
+          awaitingRollout: true,
+          consecutiveHealthyCount: 0,
+          checks: [],
+          afterMetrics: {
+            latency_ms: Number(service.latency_ms),
+            cpu_pct: service.cpu_pct,
+            memory_pct: service.memory_pct,
+            error_rate_pct: Number(service.error_rate_pct),
+            availability: Number(service.availability),
+          },
+          summary: `Verification waiting: Vercel deployment ${pendingDeploymentId ?? "rollout"} is currently ${currentReadyState || "QUEUED"}. Refusing to verify against older deployment containers.`,
+          alternativeActionId: null,
+        },
+      };
+    }
+  }
 
   // Brief warmup request so post-deploy containers serve warm requests cleanly
   await executeSafeHttpsProbe(endpointUrl).catch(() => null);
 
+  const hasRuntimeMetrics = Boolean(service.metadata?.runtime_telemetry);
   const checks: Array<{
     sample: number;
     healthy: boolean;
     latency_ms: number;
-    cpu_pct: number;
-    memory_pct: number;
+    cpu_pct: number | null;
+    memory_pct: number | null;
     error_rate_pct: number;
     reason?: string;
   }> = [];
@@ -124,17 +361,16 @@ export async function verifyExternalServiceRecovery(params: {
         `persistent release regression active on ${service.active_version} until rollback_release executes`,
       );
     }
-    if (isLatencyOrOutageFault && probe.latencyMs >= thresholds.latencyWarningMs) {
+    if (probe.latencyMs >= thresholds.latencyWarningMs) {
       failures.push(
         `latency ${probe.latencyMs}ms >= ${thresholds.latencyWarningMs}ms SLO`,
       );
-    } else if (
-      !isLatencyOrOutageFault &&
-      probe.latencyMs >= Math.max(thresholds.latencyWarningMs * 2, 4000)
-    ) {
-      failures.push(
-        `critical stall ${probe.latencyMs}ms exceeded hard verification ceiling`,
-      );
+    }
+    if (hasRuntimeMetrics && service.cpu_pct !== null && Number(service.cpu_pct) >= thresholds.cpuWarningPct) {
+      failures.push(`CPU ${service.cpu_pct}% >= ${thresholds.cpuWarningPct}%`);
+    }
+    if (hasRuntimeMetrics && service.memory_pct !== null && Number(service.memory_pct) >= thresholds.memoryWarningPct) {
+      failures.push(`memory ${service.memory_pct}% >= ${thresholds.memoryWarningPct}%`);
     }
 
     const healthy = failures.length === 0;
@@ -145,8 +381,8 @@ export async function verifyExternalServiceRecovery(params: {
       sample: i,
       healthy,
       latency_ms: probe.latencyMs,
-      cpu_pct: Number(service.cpu_pct),
-      memory_pct: Number(service.memory_pct),
+      cpu_pct: hasRuntimeMetrics && service.cpu_pct !== null ? Number(service.cpu_pct) : null,
+      memory_pct: hasRuntimeMetrics && service.memory_pct !== null ? Number(service.memory_pct) : null,
       error_rate_pct: errRate,
       ...(failures.length ? { reason: failures.join("; ") } : {}),
     });
@@ -162,15 +398,11 @@ export async function verifyExternalServiceRecovery(params: {
     ? `[Cloud Applied: ${cloudProof.summary}] `
     : "";
 
-  const latencyNote =
-    passed && last.latency_ms >= thresholds.latencyWarningMs
-      ? ` (HTTP 200 healthy; note baseline response ${last.latency_ms}ms > ${thresholds.latencyWarningMs}ms SLO)`
-      : "";
-
   return {
     lastHttpStatus,
     outcome: {
       passed,
+      awaitingRollout: false,
       consecutiveHealthyCount: consecutiveHealthy,
       checks,
       afterMetrics: {
@@ -181,7 +413,7 @@ export async function verifyExternalServiceRecovery(params: {
         availability: passed ? 100 : 0,
       },
       summary: passed
-        ? `${cloudPrefix}Live HTTPS verification passed: 3/3 probes returned HTTP 200 (${last.latency_ms}ms) for ${endpointUrl}.${latencyNote}`
+        ? `${cloudPrefix}Live HTTPS verification passed: 3/3 probes returned HTTP 200 (${last.latency_ms}ms) for ${endpointUrl}.`
         : `${cloudPrefix}Live HTTPS verification failed (${consecutiveHealthy}/3 healthy): ${checks.find((c) => !c.healthy)?.reason ?? "threshold exceeded"}.`,
       alternativeActionId: passed
         ? null
@@ -216,7 +448,7 @@ async function waitForVercelDeploymentReady(params: {
   teamId?: string | null;
   maxWaitMs?: number;
 }): Promise<string> {
-  const deadline = Date.now() + (params.maxWaitMs ?? 12_000);
+  const deadline = Date.now() + (params.maxWaitMs ?? 35_000);
   const qs = params.teamId ? `?teamId=${encodeURIComponent(params.teamId)}` : "";
   let state = "INITIALIZING";
 
@@ -226,7 +458,7 @@ async function waitForVercelDeploymentReady(params: {
         `https://api.vercel.com/v13/deployments/${encodeURIComponent(params.deploymentId)}${qs}`,
         {
           headers: { Authorization: `Bearer ${params.token}` },
-          signal: AbortSignal.timeout(4000),
+          signal: AbortSignal.timeout(5000),
         },
       );
       if (res.ok) {
@@ -239,7 +471,7 @@ async function waitForVercelDeploymentReady(params: {
     } catch {
       // Keep polling within bounded window
     }
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 2500));
   }
   return state;
 }
@@ -310,11 +542,60 @@ export async function executeRealCloudRemediation(params: {
   remediationRunId: string;
   approvedByEmail: string;
   smartStrategy?: SmartRemediationStrategy | null;
+  vercelWaitMaxMs?: number;
 }): Promise<CloudExecutionProof> {
-  const { service, actionId, incidentId, remediationRunId, approvedByEmail, smartStrategy } =
-    params;
+  const {
+    service,
+    actionId,
+    incidentId,
+    remediationRunId,
+    approvedByEmail,
+    smartStrategy,
+    vercelWaitMaxMs,
+  } = params;
   const nowIso = () => new Date().toISOString();
   const steps: CloudExecutionProof["steps_executed"] = [];
+
+  const capability = evaluateActionProviderCapability(service, actionId);
+  if (!capability.supported) {
+    steps.push({
+      step: `Provider Capability Check (${actionId})`,
+      target: service.name,
+      status: "unsupported",
+      detail: capability.reason,
+      timestamp: nowIso(),
+    });
+    return {
+      mode: "unsupported",
+      execution_mode: "unsupported",
+      pending_rollout: false,
+      action_id: actionId,
+      real_changes_applied: false,
+      target_endpoint: service.endpoint_url,
+      steps_executed: steps,
+      summary: capability.reason,
+    };
+  }
+
+  if (capability.executionMode === "simulated") {
+    steps.push({
+      step: `[SIMULATED] ${ACTION_REGISTRY[actionId].label}`,
+      target: service.name,
+      status: "succeeded",
+      detail: capability.reason,
+      timestamp: nowIso(),
+    });
+    return {
+      mode: "simulated",
+      execution_mode: "simulated",
+      pending_rollout: false,
+      action_id: actionId,
+      real_changes_applied: false,
+      target_endpoint: service.endpoint_url,
+      steps_executed: steps,
+      summary: capability.reason,
+    };
+  }
 
   const vercelProjectId =
     typeof service.metadata?.vercel_project_id === "string"
@@ -328,9 +609,14 @@ export async function executeRealCloudRemediation(params: {
 
   let vercelAction: CloudExecutionProof["vercel_action"] | undefined;
   let webhookAction: CloudExecutionProof["webhook_action"] | undefined;
+  let pendingRollout = false;
 
-  // 1. Real Vercel API Action (Deploy / Rollback / Recycle)
-  if (vercelProjectId && vercelToken) {
+  // 1. Real Vercel API Action (strictly restart_service & rollback_release when linked)
+  if (
+    (actionId === "restart_service" || actionId === "rollback_release") &&
+    vercelProjectId &&
+    vercelToken
+  ) {
     const teamQs = vercelTeamId ? `&teamId=${encodeURIComponent(vercelTeamId)}` : "";
     const teamQsOnly = vercelTeamId ? `?teamId=${encodeURIComponent(vercelTeamId)}` : "";
 
@@ -374,11 +660,10 @@ export async function executeRealCloudRemediation(params: {
             step: "Vercel Instant Rollback",
             target: vercelProjectId,
             status: "succeeded",
-            detail: `Rolled back production alias from ${latest.uid} to verified stable build ${previous.uid}.`,
+            detail: `Rolled back production alias from ${latest.uid} to verified stable build ${previous.uid} (READY).`,
             timestamp: nowIso(),
           });
         } else {
-          // Fallback to redeploying the prior stable deployment if instant rollback is unavailable
           const redepRes = await fetch(
             `https://api.vercel.com/v13/deployments?forceNew=1${teamQs}`,
             {
@@ -405,7 +690,12 @@ export async function executeRealCloudRemediation(params: {
               deploymentId: redepJson.id,
               token: vercelToken,
               teamId: vercelTeamId || null,
+              maxWaitMs: vercelWaitMaxMs,
             });
+            const isReady = readyState === "READY";
+            const isFailed = readyState === "ERROR" || readyState === "CANCELED";
+            if (!isReady && !isFailed) pendingRollout = true;
+
             vercelAction = {
               operation: "rollback",
               project_id: vercelProjectId,
@@ -417,8 +707,12 @@ export async function executeRealCloudRemediation(params: {
             steps.push({
               step: "Vercel Stable Redeploy Rollback",
               target: vercelProjectId,
-              status: "succeeded",
-              detail: `Re-deployed stable artifact ${previous.uid} as ${redepJson.id} (state: ${readyState}).`,
+              status: isReady ? "succeeded" : isFailed ? "failed" : "pending",
+              detail: isReady
+                ? `Re-deployed stable artifact ${previous.uid} as ${redepJson.id} (READY).`
+                : isFailed
+                  ? `Stable rollback deployment ${redepJson.id} failed (${readyState}).`
+                  : `Stable rollback deployment ${redepJson.id} is ${readyState}; holding verification until READY.`,
               timestamp: nowIso(),
             });
           } else {
@@ -459,9 +753,14 @@ export async function executeRealCloudRemediation(params: {
             deploymentId: created.id,
             token: vercelToken,
             teamId: vercelTeamId || null,
+            maxWaitMs: vercelWaitMaxMs,
           });
+          const isReady = readyState === "READY";
+          const isFailed = readyState === "ERROR" || readyState === "CANCELED";
+          if (!isReady && !isFailed) pendingRollout = true;
+
           vercelAction = {
-            operation: actionId === "scale_worker" ? "scale_warm" : "redeploy",
+            operation: "redeploy",
             project_id: vercelProjectId,
             deployment_id: created.id,
             deployment_url: created.url ? `https://${created.url}` : undefined,
@@ -471,8 +770,12 @@ export async function executeRealCloudRemediation(params: {
           steps.push({
             step: `Vercel ${ACTION_REGISTRY[actionId].label}`,
             target: vercelProjectId,
-            status: "succeeded",
-            detail: `Triggered fresh production container rollout ${created.id} (state: ${readyState}) replacing ${latest.uid}.`,
+            status: isReady ? "succeeded" : isFailed ? "failed" : "pending",
+            detail: isReady
+              ? `Fresh production container rollout ${created.id} reached READY replacing ${latest.uid}.`
+              : isFailed
+                ? `Production rollout ${created.id} ended in ${readyState}.`
+                : `Production rollout ${created.id} is currently ${readyState}; holding verification until READY.`,
             timestamp: nowIso(),
           });
         } else {
@@ -488,7 +791,7 @@ export async function executeRealCloudRemediation(params: {
         steps.push({
           step: "Vercel Deployment Lookup",
           target: vercelProjectId,
-          status: "skipped",
+          status: "failed",
           detail: "No READY production deployment found on linked Vercel project.",
           timestamp: nowIso(),
         });
@@ -506,11 +809,37 @@ export async function executeRealCloudRemediation(params: {
     }
   }
 
-  // 2. Custom Recovery Webhook / Deploy Hook (SSRF-guarded)
+  // 2. Custom Recovery Webhook / Deploy Hook (SSRF-guarded + HMAC-SHA256 signed)
   if (service.recovery_webhook_url) {
     const hookCheck = await validateSafeExternalHttpsUrl(service.recovery_webhook_url);
     if (hookCheck.valid) {
       try {
+        const rawPayload = JSON.stringify({
+          source: "project-sentinel",
+          event: "remediation.execute",
+          action_id: actionId,
+          incident_id: incidentId,
+          remediation_run_id: remediationRunId,
+          service_slug: service.slug,
+          service_name: service.name,
+          approved_by: approvedByEmail,
+          smart_strategy: smartStrategy ?? null,
+          timestamp: nowIso(),
+        });
+
+        const encWebhookSecret =
+          typeof service.metadata?.webhook_secret_enc === "string"
+            ? decryptCloudSecret(service.metadata.webhook_secret_enc)
+            : null;
+        const signingSecret =
+          encWebhookSecret ||
+          process.env.SENTINEL_WEBHOOK_SECRET?.trim() ||
+          process.env.SENTINEL_INGEST_TOKEN?.trim() ||
+          "";
+        const sigHeaders = signingSecret
+          ? signWebhookPayload({ secret: signingSecret, rawBody: rawPayload })
+          : null;
+
         const hookRes = await fetch(hookCheck.url.toString(), {
           method: "POST",
           headers: {
@@ -519,32 +848,28 @@ export async function executeRealCloudRemediation(params: {
             "X-Sentinel-Event": "remediation.execute",
             "X-Sentinel-Action": actionId,
             "X-Sentinel-Incident": incidentId,
+            ...(sigHeaders
+              ? {
+                  "X-Sentinel-Timestamp": sigHeaders.timestamp,
+                  "X-Sentinel-Signature-256": sigHeaders.signature,
+                }
+              : {}),
           },
-          body: JSON.stringify({
-            source: "project-sentinel",
-            event: "remediation.execute",
-            action_id: actionId,
-            incident_id: incidentId,
-            remediation_run_id: remediationRunId,
-            service_slug: service.slug,
-            service_name: service.name,
-            approved_by: approvedByEmail,
-            smart_strategy: smartStrategy ?? null,
-            timestamp: nowIso(),
-          }),
+          body: rawPayload,
           signal: AbortSignal.timeout(7000),
         });
         const bodyPreview = redactSensitiveText((await hookRes.text().catch(() => "")).slice(0, 140));
         webhookAction = {
           url_host: hookCheck.url.hostname,
           http_status: hookRes.status,
+          signed: Boolean(sigHeaders),
           ...(bodyPreview ? { response_excerpt: bodyPreview } : {}),
         };
         steps.push({
           step: "Recovery Webhook Dispatch",
           target: hookCheck.url.hostname,
           status: hookRes.ok ? "succeeded" : "failed",
-          detail: `POST https://${hookCheck.url.hostname} returned HTTP ${hookRes.status}.`,
+          detail: `POST https://${hookCheck.url.hostname} returned HTTP ${hookRes.status}${sigHeaders ? " (HMAC-SHA256 signed)" : ""}.`,
           timestamp: nowIso(),
         });
       } catch (err) {
@@ -560,9 +885,14 @@ export async function executeRealCloudRemediation(params: {
     }
   }
 
-  // 3. Live External Endpoint Warmup & Pool Pre-Heat (eliminates cold starts after redeploy)
+  // 3. Live External Endpoint Warmup (runs only once new rollout is READY or on webhook target, never against QUEUED old containers)
   let warmupAction: CloudExecutionProof["warmup_action"] | undefined;
-  if (service.endpoint_url?.startsWith("https://")) {
+  if (
+    service.endpoint_url?.startsWith("https://") &&
+    !pendingRollout &&
+    vercelAction?.ready_state !== "ERROR" &&
+    vercelAction?.ready_state !== "CANCELED"
+  ) {
     const burstCount = actionId === "scale_worker" ? 4 : 2;
     warmupAction = await runLiveWarmupBurst(
       service.endpoint_url,
@@ -572,7 +902,7 @@ export async function executeRealCloudRemediation(params: {
     steps.push({
       step:
         actionId === "scale_worker"
-          ? "Concurrent Serverless Scale-Warm Burst"
+          ? "Post-Scale HTTPS Pre-Warm Burst"
           : "Post-Action HTTPS Instance Warmup",
       target: service.endpoint_url,
       status: warmupAction.all_http_ok ? "succeeded" : "failed",
@@ -581,9 +911,9 @@ export async function executeRealCloudRemediation(params: {
     });
   }
 
-  const realChangesApplied = Boolean(
-    vercelAction?.deployment_id || (webhookAction?.http_status && webhookAction.http_status < 400),
-  );
+  const vercelReady = Boolean(vercelAction?.deployment_id && vercelAction.ready_state === "READY");
+  const webhookOk = Boolean(webhookAction?.http_status && webhookAction.http_status >= 200 && webhookAction.http_status < 400);
+  const realChangesApplied = vercelReady || webhookOk;
 
   const mode: CloudExecutionProof["mode"] =
     vercelAction && webhookAction
@@ -597,11 +927,13 @@ export async function executeRealCloudRemediation(params: {
   const summaryParts: string[] = [];
   if (vercelAction?.deployment_id) {
     summaryParts.push(
-      `Vercel ${vercelAction.operation} ${vercelAction.deployment_id} (${vercelAction.ready_state ?? "TRIGGERED"})`,
+      `Vercel ${vercelAction.operation} ${vercelAction.deployment_id} (${vercelAction.ready_state ?? "UNKNOWN"})`,
     );
   }
   if (webhookAction?.http_status) {
-    summaryParts.push(`Webhook ${webhookAction.url_host} HTTP ${webhookAction.http_status}`);
+    summaryParts.push(
+      `Webhook ${webhookAction.url_host} HTTP ${webhookAction.http_status}${webhookAction.signed ? " [signed]" : ""}`,
+    );
   }
   if (warmupAction?.requests_sent) {
     summaryParts.push(
@@ -611,6 +943,8 @@ export async function executeRealCloudRemediation(params: {
 
   return {
     mode,
+    execution_mode: vercelAction ? "real_cloud" : webhookAction ? "webhook" : "unsupported",
+    pending_rollout: pendingRollout,
     action_id: actionId,
     real_changes_applied: realChangesApplied,
     target_endpoint: service.endpoint_url,
@@ -620,6 +954,6 @@ export async function executeRealCloudRemediation(params: {
     warmup_action: warmupAction,
     summary:
       summaryParts.join(" · ") ||
-      `${ACTION_REGISTRY[actionId].label} applied on managed service state.`,
+      `${ACTION_REGISTRY[actionId].label} did not apply verified cloud changes.`,
   };
 }

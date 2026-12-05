@@ -40,18 +40,18 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
     }
   }
 
-  async function launchOperatorSso() {
+  async function launchDemoSandbox() {
     setBusy(true);
     setError("");
     try {
       const res = await fetch("/api/auth/session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "operator_sso" }),
+        body: JSON.stringify({ mode: "demo_viewer" }),
       });
       const json = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !json.ok) {
-        setError(json.error || "Operator SSO failed.");
+        setError(json.error || "Demo sandbox session failed.");
         return;
       }
       onAuthenticated();
@@ -78,24 +78,10 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
         </div>
 
         <p className="muted">
-          Row-level security enforced via Supabase Auth &amp; PostgreSQL. Sign in with an
-          existing account or provision a clean workspace for your own live website.
+          Row-level security enforced via Supabase Auth &amp; PostgreSQL. Sign in with
+          verified operator credentials, provision an isolated workspace, or explore the
+          read-only Demo Sandbox.
         </p>
-
-        <button
-          type="button"
-          className="primary auth-sso-btn"
-          disabled={busy}
-          onClick={launchOperatorSso}
-        >
-          <Sparkles size={15} />
-          {busy ? "Establishing verified session…" : "Continue with Lead SRE SSO (Alex Morgan)"}
-          <ArrowRight size={14} />
-        </button>
-
-        <div className="auth-divider">
-          <span>OR AUTHENTICATE WITH CREDENTIALS</span>
-        </div>
 
         <div className="metric-tabs">
           <button
@@ -173,12 +159,30 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
               <span>{error}</span>
             </div>
           )}
-          <button type="submit" className="secondary auth-submit" disabled={busy}>
+          <button type="submit" className="primary auth-submit" disabled={busy}>
             {mode === "signin"
               ? "Sign in to Workspace"
               : "Create Clean Real-Only Workspace"}
           </button>
         </form>
+
+        <div className="auth-divider">
+          <span>ISOLATED DEMO PREVIEW (NO ADMIN PRIVILEGES)</span>
+        </div>
+
+        <button
+          type="button"
+          className="secondary auth-sso-btn"
+          disabled={busy}
+          onClick={launchDemoSandbox}
+        >
+          <Sparkles size={15} />
+          {busy ? "Opening Demo Viewer…" : "Explore Read-Only Demo Sandbox (Viewer Role)"}
+          <ArrowRight size={14} />
+        </button>
+        <small className="muted" style={{ textAlign: "center", display: "block" }}>
+          Strictly read-only seeded workspace access. Cannot view customer accounts, run cloud rollouts, inject faults, or edit settings.
+        </small>
 
         <div className="auth-footer">
           <ShieldCheck size={14} className="green" />

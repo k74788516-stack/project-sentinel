@@ -11,7 +11,7 @@ import {
   resolveIncidentInvestigationReport,
 } from "@/lib/sentinel/adaption-evaluator";
 import { loadIncidentBundle } from "@/lib/sentinel/incident-loader";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 import type {
   IncidentAiRawReport,
@@ -99,7 +99,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const rl = checkRateLimit(`adaption-eval:${session.user.id}`, 15, 60_000);
+  const rl = await checkDistributedRateLimit(`adaption-eval:${session.user.id}`, 15, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(
       429,

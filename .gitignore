@@ -30,3 +30,7 @@ apis.txt
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# playwright artifacts
+/test-results
+/playwright-report

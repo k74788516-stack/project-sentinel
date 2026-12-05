@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getWorkspaceSession } from "@/lib/supabase/server";
 import { probeAndIngestService } from "@/lib/sentinel/live-probe";
 import { isValidUuid, safeErrorResponse } from "@/lib/sentinel/security";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import type { MonitoredService } from "@/lib/sentinel/types";
 
 export async function POST(
@@ -17,7 +17,7 @@ export async function POST(
     return safeErrorResponse(403, "Operator role required to probe services.", "FORBIDDEN");
   }
 
-  const rl = checkRateLimit(`probe:${session.user.id}`, 40, 60_000);
+  const rl = await checkDistributedRateLimit(`probe:${session.user.id}`, 40, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(429, "Probe rate limit exceeded.", "RATE_LIMITED");
   }
@@ -35,6 +35,17 @@ export async function POST(
 
   if (!serviceRow) {
     return safeErrorResponse(404, "Service not found.", "NOT_FOUND");
+  }
+
+  if (
+    serviceRow.endpoint_url?.startsWith("https://") &&
+    serviceRow.metadata?.domain_verified !== true
+  ) {
+    return safeErrorResponse(
+      403,
+      "Domain ownership verification is required before probing this external HTTPS domain.",
+      "DOMAIN_UNVERIFIED",
+    );
   }
 
   const probeOutcome = await probeAndIngestService({

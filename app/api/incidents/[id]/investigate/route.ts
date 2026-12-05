@@ -11,7 +11,7 @@ import {
   ACTION_REGISTRY,
   validateActionAllowlist,
 } from "@/lib/sentinel/remediation-registry";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 import type { IncidentAiRawReport } from "@/lib/sentinel/types";
 
@@ -33,7 +33,7 @@ export async function POST(
     );
   }
 
-  const rl = checkRateLimit(`investigate:${session.user.id}`, 20, 60_000);
+  const rl = await checkDistributedRateLimit(`investigate:${session.user.id}`, 20, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(
       429,

@@ -3,7 +3,7 @@ import {
   createAdminSupabaseClient,
   getWorkspaceSession,
 } from "@/lib/supabase/server";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 
 export async function POST(req: NextRequest) {
@@ -15,7 +15,7 @@ export async function POST(req: NextRequest) {
     return safeErrorResponse(403, "SRE or Admin role required to restore baseline.", "FORBIDDEN");
   }
 
-  const rl = checkRateLimit(`reset:${session.user.id}`, 10, 60_000);
+  const rl = await checkDistributedRateLimit(`reset:${session.user.id}`, 10, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(429, "Reset rate limit exceeded.", "RATE_LIMITED");
   }

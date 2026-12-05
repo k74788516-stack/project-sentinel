@@ -4,7 +4,7 @@ import { getWorkspaceSession } from "@/lib/supabase/server";
 import { loadIncidentBundle } from "@/lib/sentinel/incident-loader";
 import { askIncidentAssistant } from "@/lib/sentinel/ai-investigator";
 import { ADAPTION_ALLOWED_MODELS } from "@/lib/sentinel/adaption-evaluator";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 
 export const maxDuration = 60;
@@ -23,7 +23,7 @@ export async function POST(
     return safeErrorResponse(401, "Authentication required.", "UNAUTHORIZED");
   }
 
-  const rl = checkRateLimit(`assistant:${session.user.id}`, 30, 60_000);
+  const rl = await checkDistributedRateLimit(`assistant:${session.user.id}`, 30, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(429, "Assistant rate limit exceeded.", "RATE_LIMITED");
   }

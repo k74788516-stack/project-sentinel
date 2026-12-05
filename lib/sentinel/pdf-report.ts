@@ -27,8 +27,8 @@ export interface ServerPdfReportInput {
     endpointUrl: string | null;
     availability: number;
     latencyMs: number;
-    cpuPct: number;
-    memoryPct: number;
+    cpuPct: number | null;
+    memoryPct: number | null;
     errorRatePct: number;
     activeVersion: string;
   }>;
@@ -247,8 +247,10 @@ export function buildTechnicalServerReportPdf(
     drawWrappedParagraph("No services registered in this workspace.");
   } else {
     for (const s of input.services) {
+      const cpuStr = s.cpuPct === null ? "Agent N/A" : `${Math.round(s.cpuPct)}%`;
+      const memStr = s.memoryPct === null ? "Agent N/A" : `${Math.round(s.memoryPct)}%`;
       drawWrappedParagraph(
-        `* ${s.name} [${s.tier.toUpperCase()} | ${s.status.toUpperCase()}] - Avail: ${s.availability}% | Latency: ${Math.round(s.latencyMs)} ms | CPU: ${Math.round(s.cpuPct)}% | Mem: ${Math.round(s.memoryPct)}% | Err: ${s.errorRatePct}% | Release: ${s.activeVersion}`,
+        `* ${s.name} [${s.tier.toUpperCase()} | ${s.status.toUpperCase()}] - Avail: ${s.availability}% | Latency: ${Math.round(s.latencyMs)} ms | CPU: ${cpuStr} | Mem: ${memStr} | Err: ${s.errorRatePct}% | Release: ${s.activeVersion}`,
         { font: "F2", size: 9 },
       );
       if (s.endpointUrl) {

@@ -132,18 +132,22 @@ export async function GET(req: NextRequest) {
         .length,
       avgMttrSeconds: avgMttr,
     },
-    services: services.map((s) => ({
-      name: s.name,
-      tier: s.tier,
-      status: s.status,
-      endpointUrl: s.endpoint_url,
-      availability: Number(s.availability),
-      latencyMs: Number(s.latency_ms),
-      cpuPct: Number(s.cpu_pct),
-      memoryPct: Number(s.memory_pct),
-      errorRatePct: Number(s.error_rate_pct),
-      activeVersion: s.active_version,
-    })),
+    services: services.map((s) => {
+      const probeOnly =
+        s.telemetry_mode === "external_probe" && !s.metadata?.runtime_telemetry;
+      return {
+        name: s.name,
+        tier: s.tier,
+        status: s.status,
+        endpointUrl: s.endpoint_url,
+        availability: Number(s.availability),
+        latencyMs: Number(s.latency_ms),
+        cpuPct: probeOnly || s.cpu_pct === null ? null : Number(s.cpu_pct),
+        memoryPct: probeOnly || s.memory_pct === null ? null : Number(s.memory_pct),
+        errorRatePct: Number(s.error_rate_pct),
+        activeVersion: s.active_version,
+      };
+    }),
     dependencies: dependencies.map((d) => ({
       sourceName: serviceMap.get(d.source_service_id)?.name ?? d.source_service_id,
       targetName: serviceMap.get(d.target_service_id)?.name ?? d.target_service_id,

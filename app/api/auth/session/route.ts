@@ -5,7 +5,7 @@ import {
   createUserSupabaseClient,
   getWorkspaceSession,
 } from "@/lib/supabase/server";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 
 const AuthRequestSchema = z.discriminatedUnion("mode", [
@@ -24,6 +24,9 @@ const AuthRequestSchema = z.discriminatedUnion("mode", [
   }),
   z.object({
     mode: z.literal("operator_sso"),
+  }),
+  z.object({
+    mode: z.literal("demo_viewer"),
   }),
   z.object({
     mode: z.literal("signout"),
@@ -49,7 +52,7 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   const clientIp = req.headers.get("x-forwarded-for") ?? "local";
-  const rl = checkRateLimit(`auth:${clientIp}`, 25, 60_000);
+  const rl = await checkDistributedRateLimit(`auth:${clientIp}`, 25, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(429, "Too many authentication requests.", "RATE_LIMITED");
   }
@@ -79,37 +82,54 @@ export async function POST(req: NextRequest) {
   }
 
   if (data.mode === "operator_sso") {
-    const opEmail = process.env.SENTINEL_OPERATOR_EMAIL;
-    const opPassword = process.env.SENTINEL_OPERATOR_PASSWORD;
-    if (!opEmail || !opPassword) {
+    return safeErrorResponse(
+      403,
+      "Unauthenticated 1-click administrator SSO has been disabled. Authenticate with your operator email/password or launch the isolated Read-Only Demo Sandbox.",
+      "OPERATOR_SSO_DISABLED",
+    );
+  }
+
+  if (data.mode === "demo_viewer") {
+    const demoEmail = process.env.SENTINEL_DEMO_EMAIL?.trim();
+    const demoPassword = process.env.SENTINEL_DEMO_PASSWORD?.trim();
+    if (!demoEmail || !demoPassword) {
       return safeErrorResponse(
         503,
-        "Operator SSO session credentials are not configured on the server.",
-        "SSO_UNCONFIGURED",
+        "Read-only Demo Sandbox credentials are not configured on the server.",
+        "DEMO_UNCONFIGURED",
       );
     }
 
     const { error } = await supabase.auth.signInWithPassword({
-      email: opEmail,
-      password: opPassword,
+      email: demoEmail,
+      password: demoPassword,
     });
     if (error) {
-      return safeErrorResponse(401, "Operator SSO authentication failed.", "AUTH_FAILED");
+      return safeErrorResponse(401, "Demo Sandbox authentication failed.", "AUTH_FAILED");
     }
 
     const session = await getWorkspaceSession();
+    // Defense-in-depth: guarantee isolated demo mode NEVER grants admin/sre/operator privileges
+    if (!session || session.member.role !== "viewer" || session.canOperate) {
+      await supabase.auth.signOut();
+      return safeErrorResponse(
+        403,
+        "Demo Sandbox isolation guard blocked elevated role session.",
+        "DEMO_PRIVILEGE_BLOCKED",
+      );
+    }
+
     return NextResponse.json({
       ok: true,
       authenticated: true,
-      user: session
-        ? {
-            id: session.user.id,
-            email: session.member.email,
-            displayName: session.member.display_name,
-            role: session.member.role,
-          }
-        : null,
-      workspace: session?.workspace ?? null,
+      demoMode: true,
+      user: {
+        id: session.user.id,
+        email: session.member.email,
+        displayName: session.member.display_name,
+        role: session.member.role,
+      },
+      workspace: session.workspace,
     });
   }
 

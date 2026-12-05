@@ -284,12 +284,22 @@ export async function investigateIncidentWithGemini(
   const allowedActionIds = Object.keys(ACTION_REGISTRY);
   const validRefs = buildValidReferenceSet(ctx);
 
+  const isProbeOnly =
+    ctx.service.telemetry_mode === "external_probe" &&
+    !ctx.service.metadata?.runtime_telemetry;
+
   const boundedMetrics = ctx.metrics.slice(0, 8).map((m) => ({
     evidence_id: m.id,
     recorded_at: m.recorded_at,
     latency_ms: m.latency_ms,
-    cpu_pct: m.cpu_pct,
-    memory_pct: m.memory_pct,
+    cpu_pct:
+      isProbeOnly || m.cpu_pct === null || m.cpu_pct === undefined
+        ? "Agent N/A"
+        : m.cpu_pct,
+    memory_pct:
+      isProbeOnly || m.memory_pct === null || m.memory_pct === undefined
+        ? "Agent N/A"
+        : m.memory_pct,
     error_rate_pct: m.error_rate_pct,
     is_anomalous: m.is_anomalous,
     anomaly_score: m.anomaly_score,
@@ -342,8 +352,15 @@ ${JSON.stringify(
       previous_stable_version: ctx.service.previous_stable_version,
       replica_count: ctx.service.replica_count,
       latency_ms: ctx.service.latency_ms,
-      cpu_pct: ctx.service.cpu_pct,
-      memory_pct: ctx.service.memory_pct,
+      telemetry_mode: ctx.service.telemetry_mode ?? "seed",
+      cpu_pct:
+        isProbeOnly || ctx.service.cpu_pct === null
+          ? "Agent N/A"
+          : ctx.service.cpu_pct,
+      memory_pct:
+        isProbeOnly || ctx.service.memory_pct === null
+          ? "Agent N/A"
+          : ctx.service.memory_pct,
       error_rate_pct: ctx.service.error_rate_pct,
       persistent_fault: Boolean(ctx.service.metadata?.persistent_fault),
     },
@@ -494,11 +511,11 @@ export async function askIncidentAssistant(params: {
   const telemetryMode = params.ctx.service.telemetry_mode ?? "seed";
   const runtimeTelemetry = Boolean(params.ctx.service.metadata?.runtime_telemetry);
   const cpuLabel =
-    telemetryMode === "external_probe" && !runtimeTelemetry
+    telemetryMode === "external_probe" && !runtimeTelemetry || params.ctx.service.cpu_pct === null
       ? "Agent N/A"
       : `${params.ctx.service.cpu_pct}%`;
   const memLabel =
-    telemetryMode === "external_probe" && !runtimeTelemetry
+    telemetryMode === "external_probe" && !runtimeTelemetry || params.ctx.service.memory_pct === null
       ? "Agent N/A"
       : `${params.ctx.service.memory_pct}%`;
 
@@ -650,7 +667,7 @@ Respond strictly as valid JSON: { "answer": "your helpful plain-English answer" 
   const inputPrompt = `Workspace: ${params.ctx.workspaceName} (${params.ctx.environment}), Autonomous 30s Auto-Resolve: ${params.ctx.autonomousSelfHeal ? "ON" : "OFF"}
 SLO Thresholds: CPU ${params.ctx.thresholds.cpuWarningPct}%, Memory ${params.ctx.thresholds.memoryWarningPct}%, Speed ${params.ctx.thresholds.latencyWarningMs}ms, Errors ${params.ctx.thresholds.errorRateWarningPct}%
 Services (${params.ctx.services.length}):
-${params.ctx.services.map((s) => `- ${s.name} [${s.tier}]: status=${s.status}, avail=${s.availability}%, latency=${s.latencyMs}ms, cpu=${s.telemetryMode === "external_probe" && s.cpuPct === 0 ? "probe-only" : `${s.cpuPct}%`}, mem=${s.telemetryMode === "external_probe" && s.memoryPct === 0 ? "probe-only" : `${s.memoryPct}%`}, err=${s.errorRatePct}%, version=${s.activeVersion}`).join("\n") || "None"}
+${params.ctx.services.map((s) => `- ${s.name} [${s.tier}]: status=${s.status}, avail=${s.availability}%, latency=${s.latencyMs}ms, cpu=${s.cpuPct === null || (s.telemetryMode === "external_probe" && s.cpuPct === 0) ? "Agent N/A" : `${s.cpuPct}%`}, mem=${s.memoryPct === null || (s.telemetryMode === "external_probe" && s.memoryPct === 0) ? "Agent N/A" : `${s.memoryPct}%`}, err=${s.errorRatePct}%, version=${s.activeVersion}`).join("\n") || "None"}
 Topology Connections: ${params.ctx.topologyPaths.map((p) => `${p.source} -> ${p.target} (${p.type})`).join(" | ") || "None mapped"}
 Recent Incidents (${params.ctx.incidents.length}):
 ${params.ctx.incidents.slice(0, 6).map((i) => `- ${i.code} [${i.status}, ${i.severity}] ${i.service}: ${i.title}${i.rootCause ? ` | AI Cause: ${i.rootCause}` : ""}${i.mttrSeconds ? ` | Fixed in ${i.mttrSeconds}s` : ""}`).join("\n") || "None"}

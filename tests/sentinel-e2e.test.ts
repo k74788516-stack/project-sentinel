@@ -35,12 +35,12 @@ function loadEnvLocal() {
   );
 }
 
-const HAS_LIVE_ENV = loadEnvLocal();
+const HAS_LIVE_ENV = loadEnvLocal() && process.env.SENTINEL_RUN_LIVE_E2E === "1";
 
 describe.skipIf(!HAS_LIVE_ENV)(
   "Live Supabase RLS & End-to-End Autonomous Self-Healing Workflow",
   () => {
-    it("denies unauthenticated access via RLS, executes full Detect->Investigate->Approve->Execute->Verify->Resolve cycle, and resets cleanly", async () => {
+    it("denies unauthenticated access via RLS, executes full Detect->Investigate->Approve->Execute->Verify->Resolve cycle in an isolated scratch workspace, and cleans up without mutating production data", async () => {
       const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
       const pubKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!;
       const secKey = process.env.SUPABASE_SECRET_KEY!;
@@ -60,22 +60,66 @@ describe.skipIf(!HAS_LIVE_ENV)(
       expect(authRes.error).toBeNull();
       expect(authRes.data.user).toBeTruthy();
 
-      const { data: ws } = await anonClient
-        .from("workspaces")
-        .select("*")
-        .eq("slug", "platform-ops")
-        .single();
-      expect(ws).toBeTruthy();
-      const workspace = ws as WorkspaceConfig;
+      const adminClient = createClient(url, secKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      });
 
-      const { data: svcRow } = await anonClient
-        .from("monitored_services")
+      const userId = authRes.data.user!.id;
+      const scratchSlug = `sentinel-isolated-e2e-${Date.now().toString(36)}`;
+      const { data: wsCreated, error: wsErr } = await adminClient
+        .from("workspaces")
+        .insert({
+          slug: scratchSlug,
+          name: "Isolated E2E Scratch Workspace",
+          environment: "staging",
+          owner_id: userId,
+          cpu_warning_threshold: 80,
+          memory_warning_threshold: 85,
+          latency_warning_threshold_ms: 800,
+          error_rate_warning_threshold: 1,
+          auto_investigate: true,
+          auto_probe_enabled: false,
+          autonomous_self_heal: false,
+        })
         .select("*")
-        .eq("workspace_id", workspace.id)
-        .eq("slug", "background-worker")
         .single();
-      expect(svcRow).toBeTruthy();
-      const service = svcRow as MonitoredService;
+      expect(wsErr).toBeNull();
+      const workspace = wsCreated as WorkspaceConfig;
+
+      try {
+        await adminClient.from("workspace_members").insert({
+          workspace_id: workspace.id,
+          user_id: userId,
+          email: process.env.SENTINEL_OPERATOR_EMAIL!,
+          display_name: "Isolated E2E Runner",
+          role: "admin",
+        });
+
+        const { data: svcRow, error: svcErr } = await adminClient
+          .from("monitored_services")
+          .insert({
+            workspace_id: workspace.id,
+            slug: "background-worker",
+            name: "Isolated Background Worker",
+            tier: "worker",
+            endpoint_url: "/api/health",
+            telemetry_mode: "seed",
+            status: "healthy",
+            availability: 100,
+            latency_ms: 45,
+            cpu_pct: 32,
+            memory_pct: 48,
+            error_rate_pct: 0.1,
+            throughput_rps: 200,
+            replica_count: 2,
+            active_version: "v4.1.0",
+            previous_stable_version: "v4.0.9",
+            metadata: { runtime_telemetry: true },
+          })
+          .select("*")
+          .single();
+        expect(svcErr).toBeNull();
+        const service = svcRow as MonitoredService;
 
       // 3. Inject 2 consecutive high-CPU telemetry samples -> Detection & Incident Correlation
       const ingest = await ingestServiceTelemetry({
@@ -194,18 +238,11 @@ describe.skipIf(!HAS_LIVE_ENV)(
           errorRateWarningPct: Number(workspace.error_rate_warning_threshold),
         },
       });
-      expect(verification.passed).toBe(true);
-      expect(verification.consecutiveHealthyCount).toBe(3);
-
-      // 6. Cleanly reset workspace baseline after E2E test
-      const adminClient = createClient(url, secKey, {
-        auth: { autoRefreshToken: false, persistSession: false },
-      });
-      const resetRes = await adminClient.rpc("seed_workspace_baseline", {
-        p_workspace_id: workspace.id,
-        p_operator_name: "Alex Morgan",
-      });
-      expect(resetRes.error).toBeNull();
+        expect(verification.passed).toBe(true);
+        expect(verification.consecutiveHealthyCount).toBe(3);
+      } finally {
+        await adminClient.from("workspaces").delete().eq("id", workspace.id);
+      }
     }, 60_000);
   },
 );

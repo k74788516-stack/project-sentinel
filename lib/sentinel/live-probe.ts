@@ -35,6 +35,18 @@ export async function probeAndIngestService(params: {
   const endpoint = service.endpoint_url?.trim() || "/api/health";
 
   if (endpoint.startsWith("https://")) {
+    if (service.metadata?.domain_verified !== true) {
+      return {
+        serviceId: service.id,
+        serviceName: service.name,
+        endpoint,
+        httpStatus: 403,
+        measuredLatencyMs: 0,
+        healthy: false,
+        errorMessage:
+          "Domain ownership unverified. Complete DNS TXT or /.well-known/sentinel-verify.txt check before probing.",
+      };
+    }
     const res = await executeSafeHttpsProbe(endpoint);
     measuredLatencyMs = res.latencyMs;
     httpStatus = res.httpStatus;
@@ -99,17 +111,25 @@ export async function probeAndIngestService(params: {
       ? Number(currentService.latency_ms)
       : Number(measuredLatencyMs.toFixed(1));
 
-  // If probe-only external service without active injected fault, never fabricate CPU/memory numbers
+  // If probe-only external service without active injected fault, store explicit NULL instead of fabricated zeros
   const effectiveCpu = activeRecentFault
-    ? Number(currentService.cpu_pct)
+    ? currentService.cpu_pct === null
+      ? null
+      : Number(currentService.cpu_pct)
     : isExternalOnly
-      ? 0
-      : Number(currentService.cpu_pct);
+      ? null
+      : currentService.cpu_pct === null
+        ? null
+        : Number(currentService.cpu_pct);
   const effectiveMem = activeRecentFault
-    ? Number(currentService.memory_pct)
+    ? currentService.memory_pct === null
+      ? null
+      : Number(currentService.memory_pct)
     : isExternalOnly
-      ? 0
-      : Number(currentService.memory_pct);
+      ? null
+      : currentService.memory_pct === null
+        ? null
+        : Number(currentService.memory_pct);
   const effectiveRps = isExternalOnly ? 0 : Number(currentService.throughput_rps);
   const effectiveErr = activeRecentFault
     ? Number(currentService.error_rate_pct)

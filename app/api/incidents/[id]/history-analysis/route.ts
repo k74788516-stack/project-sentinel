@@ -5,7 +5,7 @@ import {
   ADAPTION_ALLOWED_MODELS,
   analyzeIncidentHistoryWithAdaption,
 } from "@/lib/sentinel/adaption-evaluator";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import { isValidUuid, safeErrorResponse } from "@/lib/sentinel/security";
 import type {
   IncidentAiRawReport,
@@ -26,8 +26,15 @@ export async function POST(
   if (!session) {
     return safeErrorResponse(401, "Authentication required.", "UNAUTHORIZED");
   }
+  if (!session.canOperate) {
+    return safeErrorResponse(
+      403,
+      "Operator privileges required for AI history persistence.",
+      "FORBIDDEN",
+    );
+  }
 
-  const rl = checkRateLimit(`history-analyze:${session.user.id}`, 20, 60_000);
+  const rl = await checkDistributedRateLimit(`history-analyze:${session.user.id}`, 20, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(429, "Rate limit exceeded.", "RATE_LIMITED");
   }

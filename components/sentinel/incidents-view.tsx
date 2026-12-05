@@ -251,6 +251,12 @@ export function IncidentsView({
         : rawSamples.slice(-16);
 
     for (const m of scopedSamples) {
+      if (focusMetric === "cpu" && (m.cpu_pct === null || m.cpu_pct === undefined)) {
+        continue;
+      }
+      if (focusMetric === "memory" && (m.memory_pct === null || m.memory_pct === undefined)) {
+        continue;
+      }
       const val =
         focusMetric === "cpu"
           ? Number(m.cpu_pct)
@@ -674,7 +680,11 @@ export function IncidentsView({
                             <StatusPill text={c.healthy ? "passed" : "failed"} />
                           </td>
                           <td className="mono">{c.latency_ms}ms</td>
-                          <td className="mono">{c.cpu_pct}%</td>
+                          <td className="mono">
+                            {c.cpu_pct === null || c.cpu_pct === undefined
+                              ? "Agent N/A"
+                              : `${c.cpu_pct}%`}
+                          </td>
                           <td className="mono">{c.error_rate_pct}%</td>
                         </tr>
                       ))}

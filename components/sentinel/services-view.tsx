@@ -13,6 +13,8 @@ import {
   Globe,
   Trash2,
   Flame,
+  ShieldCheck,
+  KeyRound,
 } from "lucide-react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts";
 import { ChartContainer, ChartTooltipContent } from "@/components/ui/chart";
@@ -72,6 +74,8 @@ export function ServicesView({
   const [vercelToken, setVercelToken] = useState("");
   const [savingCloud, setSavingCloud] = useState(false);
   const [showAllLogs, setShowAllLogs] = useState(false);
+  const [verifyingDomain, setVerifyingDomain] = useState(false);
+  const [generatedWebhookSecret, setGeneratedWebhookSecret] = useState<string | null>(null);
 
   async function loadDetail(id: string) {
     if (!id) {
@@ -148,7 +152,7 @@ export function ServicesView({
     }
   }
 
-  async function saveWebhook() {
+  async function saveWebhook(regenerateSecret = false) {
     if (!detail) return;
     setSavingWebhook(true);
     try {
@@ -157,23 +161,64 @@ export function ServicesView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           recoveryWebhookUrl: webhookInput.trim(),
+          ...(regenerateSecret ? { regenerateWebhookSecret: true } : {}),
         }),
       });
-      const json = (await res.json()) as { error?: string };
+      const json = (await res.json()) as {
+        error?: string;
+        generatedWebhookSecret?: string | null;
+      };
       if (!res.ok) {
         onNotify("error", json.error || "Failed to save Recovery Webhook.");
         return;
       }
+      if (json.generatedWebhookSecret) {
+        setGeneratedWebhookSecret(json.generatedWebhookSecret);
+      } else if (!webhookInput.trim()) {
+        setGeneratedWebhookSecret(null);
+      }
       onNotify(
         "success",
         webhookInput.trim()
-          ? "Recovery Webhook saved for controlled remediation."
+          ? regenerateSecret
+            ? "Rotated HMAC-SHA256 webhook signing secret."
+            : "Recovery Webhook saved with HMAC-SHA256 signing."
           : "Recovery Webhook cleared.",
       );
       await loadDetail(detail.service.id);
       await onRefreshDashboard();
     } finally {
       setSavingWebhook(false);
+    }
+  }
+
+  async function verifyDomain(svc: MonitoredService) {
+    setVerifyingDomain(true);
+    try {
+      const res = await fetch(`/api/services/${svc.id}/verify-domain`, {
+        method: "POST",
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        verified?: boolean;
+        method?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.verified) {
+        onNotify(
+          "error",
+          json.error || "Domain verification token not found in DNS TXT or /.well-known.",
+        );
+        return;
+      }
+      onNotify(
+        "success",
+        `Verified domain ownership for ${svc.name} (${json.method ?? "dns_txt"}). Live probing enabled!`,
+      );
+      await loadDetail(svc.id);
+      await onRefreshDashboard();
+    } finally {
+      setVerifyingDomain(false);
     }
   }
 
@@ -235,8 +280,8 @@ export function ServicesView({
   const chartData = (detail?.metrics ?? []).map((m) => ({
     time: new Date(m.recorded_at).toISOString().slice(11, 16),
     Latency: Number(m.latency_ms),
-    CPU: Number(m.cpu_pct),
-    Memory: Number(m.memory_pct),
+    CPU: m.cpu_pct === null || m.cpu_pct === undefined ? null : Number(m.cpu_pct),
+    Memory: m.memory_pct === null || m.memory_pct === undefined ? null : Number(m.memory_pct),
     Errors: Number(m.error_rate_pct),
   }));
 
@@ -303,11 +348,19 @@ export function ServicesView({
                   </span>
                   <span>
                     <small>CPU</small>
-                    <b>{probeOnly ? "N/A" : `${Math.round(svc.cpu_pct)}%`}</b>
+                    <b>
+                      {probeOnly || svc.cpu_pct === null
+                        ? "N/A"
+                        : `${Math.round(svc.cpu_pct)}%`}
+                    </b>
                   </span>
                   <span>
                     <small>Mem</small>
-                    <b>{probeOnly ? "N/A" : `${Math.round(svc.memory_pct)}%`}</b>
+                    <b>
+                      {probeOnly || svc.memory_pct === null
+                        ? "N/A"
+                        : `${Math.round(svc.memory_pct)}%`}
+                    </b>
                   </span>
                   <span>
                     <small>Errors</small>
@@ -316,7 +369,12 @@ export function ServicesView({
                 </div>
                 <div className="service-card-foot mono">
                   <span>
-                    {svc.telemetry_mode === "seed" ? "sample-seed" : svc.telemetry_mode}
+                    {svc.endpoint_url?.startsWith("https://") &&
+                    svc.metadata?.domain_verified !== true
+                      ? "unverified domain"
+                      : svc.telemetry_mode === "seed"
+                        ? "sample-seed"
+                        : svc.telemetry_mode}
                   </span>
                   <span>
                     {svc.last_http_status ? `HTTP ${svc.last_http_status}` : svc.active_version}
@@ -399,13 +457,21 @@ export function ServicesView({
               <small>
                 <Cpu size={12} /> CPU Usage
               </small>
-              <strong>{isProbeOnly ? "Agent N/A" : `${Math.round(detail.service.cpu_pct)}%`}</strong>
+              <strong>
+                {isProbeOnly || detail.service.cpu_pct === null
+                  ? "Agent N/A"
+                  : `${Math.round(detail.service.cpu_pct)}%`}
+              </strong>
             </div>
             <div className="panel content-card compact-card">
               <small>
                 <HardDrive size={12} /> Memory Usage
               </small>
-              <strong>{isProbeOnly ? "Agent N/A" : `${Math.round(detail.service.memory_pct)}%`}</strong>
+              <strong>
+                {isProbeOnly || detail.service.memory_pct === null
+                  ? "Agent N/A"
+                  : `${Math.round(detail.service.memory_pct)}%`}
+              </strong>
             </div>
             <div className="panel content-card compact-card">
               <small>
@@ -414,6 +480,61 @@ export function ServicesView({
               <strong>{detail.service.error_rate_pct}%</strong>
             </div>
           </div>
+
+          {detail.service.endpoint_url?.startsWith("https://") && (
+            <div className="code full-width stack">
+              <div className="panel-head full-width wrap">
+                <div className="inline">
+                  <ShieldCheck
+                    size={15}
+                    className={
+                      detail.service.metadata?.domain_verified === true ? "green" : "amber"
+                    }
+                  />
+                  <strong>
+                    Domain Ownership Verification (
+                    {detail.service.metadata?.domain_verified === true
+                      ? `Verified via ${String(detail.service.metadata?.domain_verification_method || "dns_txt")}`
+                      : "Pending Verification — Live Probing & Load Tests Blocked"}
+                    )
+                  </strong>
+                </div>
+                <button
+                  type="button"
+                  className={
+                    detail.service.metadata?.domain_verified === true
+                      ? "secondary"
+                      : "primary"
+                  }
+                  disabled={verifyingDomain}
+                  onClick={() => void verifyDomain(detail.service)}
+                >
+                  <ShieldCheck size={14} />
+                  {verifyingDomain ? "Checking DNS / .well-known…" : "Verify Domain Now"}
+                </button>
+              </div>
+              {(() => {
+                let host = "your-domain.com";
+                try {
+                  host = new URL(detail.service.endpoint_url).hostname.toLowerCase();
+                } catch {
+                  // Fallback host label
+                }
+                const tok = String(
+                  detail.service.metadata?.domain_verification_token ||
+                    "Click Verify Domain Now to evaluate token",
+                );
+                return (
+                  <small className="muted mono">
+                    Add DNS TXT record at <strong>_sentinel-verify.{host}</strong> OR
+                    serve plain text at{" "}
+                    <strong>https://{host}/.well-known/sentinel-verify.txt</strong> with
+                    value: <strong>{tok}</strong>
+                  </small>
+                );
+              })()}
+            </div>
+          )}
 
           {isProbeOnly && (
             <div className="notice full-width">
@@ -470,9 +591,18 @@ export function ServicesView({
               </h3>
               <div className="stack full-width">
                 <div className="code">
-                  <small className="muted">
-                    Optional Recovery Webhook / Vercel Deploy Hook (HTTPS):
-                  </small>
+                  <div className="panel-head full-width wrap">
+                    <small className="muted">
+                      Optional Recovery Webhook (HTTPS, signed via HMAC-SHA256):
+                    </small>
+                    <StatusPill
+                      text={
+                        detail.service.metadata?.webhook_signing_configured
+                          ? "passed"
+                          : "pending"
+                      }
+                    />
+                  </div>
                   <div className="inline" style={{ marginTop: 6 }}>
                     <input
                       type="url"
@@ -485,11 +615,30 @@ export function ServicesView({
                       type="button"
                       className="secondary"
                       disabled={savingWebhook}
-                      onClick={() => void saveWebhook()}
+                      onClick={() => void saveWebhook(false)}
                     >
                       {savingWebhook ? "Saving…" : "Save Hook"}
                     </button>
+                    {detail.service.recovery_webhook_url && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={savingWebhook}
+                        onClick={() => void saveWebhook(true)}
+                      >
+                        <KeyRound size={13} /> Rotate Secret
+                      </button>
+                    )}
                   </div>
+                  {generatedWebhookSecret && (
+                    <div className="notice" style={{ marginTop: 8 }}>
+                      <KeyRound size={14} className="purple" />
+                      <span className="mono" style={{ fontSize: 11, wordBreak: "break-all" }}>
+                        New HMAC Signing Secret (copy once, verify X-Sentinel-Signature-256 &amp; X-Sentinel-Timestamp):{" "}
+                        <strong>{generatedWebhookSecret}</strong>
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="code stack">

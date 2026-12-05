@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getWorkspaceSession } from "@/lib/supabase/server";
 import { probeAndIngestService } from "@/lib/sentinel/live-probe";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 import type { MonitoredService } from "@/lib/sentinel/types";
 
@@ -14,7 +14,7 @@ export async function POST(req: NextRequest) {
     return safeErrorResponse(403, "Operator role required.", "FORBIDDEN");
   }
 
-  const rl = checkRateLimit(`probe-all:${session.user.id}`, 45, 60_000);
+  const rl = await checkDistributedRateLimit(`probe-all:${session.user.id}`, 45, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(429, "Probe-all rate limit exceeded.", "RATE_LIMITED");
   }
@@ -27,8 +27,11 @@ export async function POST(req: NextRequest) {
     .order("name", { ascending: true });
 
   const list = (services ?? []) as MonitoredService[];
+  const eligible = list.filter(
+    (svc) => !svc.endpoint_url?.startsWith("https://") || svc.metadata?.domain_verified === true,
+  );
   const results = await Promise.all(
-    list.map((svc) =>
+    eligible.map((svc) =>
       probeAndIngestService({
         supabase,
         workspace,
@@ -42,6 +45,7 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({
     ok: true,
     probedCount: results.length,
+    skippedUnverifiedCount: list.length - eligible.length,
     results,
   });
 }

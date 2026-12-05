@@ -421,17 +421,33 @@ export function RecoveryView({
                     {activeRun.before_metrics && (
                       <p className="mono">
                         BEFORE: latency={activeRun.before_metrics.latency_ms}ms ·
-                        cpu={activeRun.before_metrics.cpu_pct}% · mem=
-                        {activeRun.before_metrics.memory_pct}% · err=
-                        {activeRun.before_metrics.error_rate_pct}%
+                        cpu=
+                        {activeRun.before_metrics.cpu_pct === null ||
+                        activeRun.before_metrics.cpu_pct === undefined
+                          ? "N/A"
+                          : `${activeRun.before_metrics.cpu_pct}%`}{" "}
+                        · mem=
+                        {activeRun.before_metrics.memory_pct === null ||
+                        activeRun.before_metrics.memory_pct === undefined
+                          ? "N/A"
+                          : `${activeRun.before_metrics.memory_pct}%`}{" "}
+                        · err={activeRun.before_metrics.error_rate_pct}%
                       </p>
                     )}
                     {activeRun.after_metrics && (
                       <p className="mono green">
                         AFTER: latency={activeRun.after_metrics.latency_ms}ms ·
-                        cpu={activeRun.after_metrics.cpu_pct}% · mem=
-                        {activeRun.after_metrics.memory_pct}% · err=
-                        {activeRun.after_metrics.error_rate_pct}%
+                        cpu=
+                        {activeRun.after_metrics.cpu_pct === null ||
+                        activeRun.after_metrics.cpu_pct === undefined
+                          ? "N/A"
+                          : `${activeRun.after_metrics.cpu_pct}%`}{" "}
+                        · mem=
+                        {activeRun.after_metrics.memory_pct === null ||
+                        activeRun.after_metrics.memory_pct === undefined
+                          ? "N/A"
+                          : `${activeRun.after_metrics.memory_pct}%`}{" "}
+                        · err={activeRun.after_metrics.error_rate_pct}%
                       </p>
                     )}
                   </div>
@@ -443,7 +459,11 @@ export function RecoveryView({
                         <div key={c.sample} className="mono">
                           Sample #{c.sample}:{" "}
                           {c.healthy ? "PASS" : `FAIL (${c.reason})`} ·{" "}
-                          {c.latency_ms}ms / {c.cpu_pct}% CPU / {c.error_rate_pct}% err
+                          {c.latency_ms}ms /{" "}
+                          {c.cpu_pct === null || c.cpu_pct === undefined
+                            ? "Agent N/A"
+                            : `${c.cpu_pct}% CPU`}{" "}
+                          / {c.error_rate_pct}% err
                         </div>
                       ))}
                     </div>

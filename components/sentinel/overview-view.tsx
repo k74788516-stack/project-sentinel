@@ -71,8 +71,8 @@ export interface DashboardPayload {
   }>;
   chartSeries: Array<{
     time: string;
-    CPU: number;
-    Memory: number;
+    CPU: number | null;
+    Memory: number | null;
     Latency: number;
     Errors: number;
     Throughput: number;
@@ -103,14 +103,14 @@ export interface DashboardPayload {
     approval_status: string;
     execution_status: string;
     verification_status: string;
-    before_metrics: Record<string, number> | null;
-    after_metrics: Record<string, number> | null;
+    before_metrics: Record<string, number | null> | null;
+    after_metrics: Record<string, number | null> | null;
     verification_checks: Array<{
       sample: number;
       healthy: boolean;
       latency_ms: number;
-      cpu_pct: number;
-      memory_pct: number;
+      cpu_pct: number | null;
+      memory_pct: number | null;
       error_rate_pct: number;
       reason?: string;
     }>;
@@ -274,7 +274,7 @@ export function OverviewView({
                   ? pt.Latency / 5
                   : idx === 3
                     ? pt.Errors * 10
-                    : pt.CPU / 4;
+                    : (pt.CPU ?? 0) / 4;
               const y = Math.max(4, Math.min(26, 26 - raw));
               return `${(j * 156) / Math.max(1, arr.length - 1)},${y.toFixed(1)}`;
             })
@@ -412,6 +412,7 @@ export function OverviewView({
                   stroke={`var(--chart-${i + 1})`}
                   fill={`url(#${chartId}-${n})`}
                   strokeWidth={2}
+                  connectNulls={false}
                   isAnimationActive={false}
                 />
               ))}
@@ -488,10 +489,12 @@ export function OverviewView({
                   />
                   <span className="service-name-col">{s.name}</span>
                   <small>
-                    {probeOnly
-                      ? s.last_http_status
-                        ? `HTTP ${s.last_http_status}`
-                        : "HTTP probe"
+                    {probeOnly || s.cpu_pct === null
+                      ? s.endpoint_url?.startsWith("https://") && s.metadata?.domain_verified !== true
+                        ? "Verify domain"
+                        : s.last_http_status
+                          ? `HTTP ${s.last_http_status}`
+                          : "HTTP probe"
                       : `${Math.round(s.cpu_pct)}% CPU`}
                   </small>
                   <small>{Math.round(s.latency_ms)} ms</small>

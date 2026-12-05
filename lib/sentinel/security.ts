@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 
 const SECRET_PATTERNS = [
@@ -5,6 +6,7 @@ const SECRET_PATTERNS = [
   /(sbp_)[A-Za-z0-9_\-]+/gi,
   /(sb_secret_)[A-Za-z0-9_\-]+/gi,
   /(ghp_|github_pat_)[A-Za-z0-9_\-]+/gi,
+  /(glsa_)[A-Za-z0-9_\-]+/gi,
   /(vcp_)[A-Za-z0-9_\-]+/gi,
   /(pt_live_)[A-Za-z0-9_\-]+/gi,
   /(snt_live_)[A-Za-z0-9_\-]+/gi,
@@ -57,4 +59,26 @@ export function isValidUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
     value,
   );
+}
+
+export function verifyCronAuthorization(
+  authorizationHeader: string | null | undefined,
+  configuredSecret: string | undefined,
+): { authorized: boolean; code: "OK" | "CRON_NOT_CONFIGURED" | "UNAUTHORIZED" } {
+  const expected = configuredSecret?.trim();
+  if (!expected) {
+    return { authorized: false, code: "CRON_NOT_CONFIGURED" };
+  }
+  const rawHeader = authorizationHeader?.trim() ?? "";
+  const presented = rawHeader.toLowerCase().startsWith("bearer ")
+    ? rawHeader.slice(7).trim()
+    : "";
+  if (!presented) {
+    return { authorized: false, code: "UNAUTHORIZED" };
+  }
+  const digestA = crypto.createHash("sha256").update(presented).digest();
+  const digestB = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(digestA, digestB)
+    ? { authorized: true, code: "OK" }
+    : { authorized: false, code: "UNAUTHORIZED" };
 }

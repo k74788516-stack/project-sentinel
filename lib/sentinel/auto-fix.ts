@@ -11,7 +11,6 @@ import {
   executeRealCloudRemediation,
   verifyExternalServiceRecovery,
 } from "./cloud-control";
-import { MAX_AUTONOMOUS_ATTEMPTS } from "@/app/api/incidents/auto-escalate/route";
 import type {
   CloudExecutionProof,
   IncidentAiRawReport,
@@ -21,9 +20,123 @@ import type {
 } from "./types";
 import { evaluateRecoveryVerification } from "./verification-engine";
 
+export const AUTONOMOUS_ESCALATION_DELAY_MS = 30_000;
+export const MAX_AUTONOMOUS_ATTEMPTS = 2;
+
+export function filterEligibleEscalationIncidents(params: {
+  incidents: Array<{ id: string; status: string; detected_at: string }>;
+  rejectedIncidentIds: Set<string>;
+  failedAttemptsByIncident?: Map<string, number>;
+  maxFailedAttempts?: number;
+  nowMs?: number;
+  delayMs?: number;
+}): Array<{ id: string; status: string; detected_at: string }> {
+  const nowMs = params.nowMs ?? Date.now();
+  const delayMs = params.delayMs ?? AUTONOMOUS_ESCALATION_DELAY_MS;
+  const maxFailedAttempts = params.maxFailedAttempts ?? MAX_AUTONOMOUS_ATTEMPTS;
+
+  return params.incidents.filter((inc) => {
+    if (
+      !["DETECTED", "INVESTIGATING", "AWAITING_APPROVAL", "VERIFYING"].includes(
+        inc.status,
+      )
+    ) {
+      return false;
+    }
+    if (params.rejectedIncidentIds.has(inc.id)) {
+      return false;
+    }
+    if ((params.failedAttemptsByIncident?.get(inc.id) ?? 0) >= maxFailedAttempts) {
+      return false;
+    }
+    const detectedMs = new Date(inc.detected_at).getTime();
+    if (Number.isNaN(detectedMs)) return false;
+    return nowMs - detectedMs >= delayMs;
+  });
+}
+
+export async function runWorkspaceEscalationPass(params: {
+  supabase: SupabaseClient;
+  workspace: WorkspaceConfig;
+  member: { user_id: string; display_name: string; email: string; role: string };
+  appOrigin: string;
+  limit?: number;
+  authorizationComment?: string;
+}): Promise<{ recoveredStale: number; results: AutoFixResult[] }> {
+  const {
+    supabase,
+    workspace,
+    member,
+    appOrigin,
+    limit = 3,
+    authorizationComment = "Pre-authorized via 30s Autonomous Self-Heal Escalation Policy (no manual action within 30s)",
+  } = params;
+
+  const recoveredStale = await recoverStaleExecutingRuns(supabase, workspace.id).catch(() => 0);
+
+  const { data: openRows } = await supabase
+    .from("incidents")
+    .select("id, status, detected_at")
+    .eq("workspace_id", workspace.id)
+    .in("status", ["DETECTED", "INVESTIGATING", "AWAITING_APPROVAL", "VERIFYING"])
+    .order("detected_at", { ascending: true })
+    .limit(10);
+
+  if (!openRows?.length) {
+    return { recoveredStale, results: [] };
+  }
+
+  const { data: runRows } = await supabase
+    .from("remediation_runs")
+    .select("incident_id, approval_status, execution_status, verification_status")
+    .eq("workspace_id", workspace.id)
+    .in(
+      "incident_id",
+      openRows.map((r) => r.id),
+    );
+
+  const rejectedSet = new Set<string>();
+  const failedAttemptsMap = new Map<string, number>();
+  for (const r of runRows ?? []) {
+    const incId = String(r.incident_id);
+    if (r.approval_status === "rejected") rejectedSet.add(incId);
+    if (r.verification_status === "failed" || r.execution_status === "failed") {
+      failedAttemptsMap.set(incId, (failedAttemptsMap.get(incId) ?? 0) + 1);
+    }
+  }
+
+  const eligible = filterEligibleEscalationIncidents({
+    incidents: openRows as Array<{ id: string; status: string; detected_at: string }>,
+    rejectedIncidentIds: rejectedSet,
+    failedAttemptsByIncident: failedAttemptsMap,
+  }).slice(0, limit);
+
+  const results: AutoFixResult[] = [];
+  for (const inc of eligible) {
+    try {
+      const outcome = await runAutoFixWorkflow({
+        supabase,
+        workspace,
+        member,
+        incidentIdOrCode: inc.id,
+        appOrigin,
+        authorizationComment,
+      });
+      if (outcome) results.push(outcome);
+    } catch {
+      // Continue processing remaining eligible incidents cleanly
+    }
+  }
+
+  return { recoveredStale, results };
+}
+
 export interface AutoFixResult {
   ok: boolean;
   alreadyResolved?: boolean;
+  inProgress?: boolean;
+  conflict?: boolean;
+  pendingRollout?: boolean;
   passed: boolean;
   exhaustedRetries?: boolean;
   incidentId: string;
@@ -34,6 +147,81 @@ export interface AutoFixResult {
   summary: string;
   cloudProof?: CloudExecutionProof | null;
   alternativeActionId?: RemediationActionId | null;
+}
+
+export const STALE_EXECUTION_TIMEOUT_MS = 90_000;
+
+/**
+ * Recovers interrupted remediation runs left stuck in execution_status="running"
+ * (and incidents stuck in "EXECUTING") past staleAfterMs so failed lambdas never
+ * permanently wedge an incident.
+ */
+export async function recoverStaleExecutingRuns(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  staleAfterMs = STALE_EXECUTION_TIMEOUT_MS,
+): Promise<number> {
+  const { data: runningRows } = await supabase
+    .from("remediation_runs")
+    .select("id, incident_id, service_id, action_id, updated_at, created_at, verification_summary")
+    .eq("workspace_id", workspaceId)
+    .eq("execution_status", "running");
+
+  if (!runningRows?.length) return 0;
+
+  const now = Date.now();
+  const cutoffIso = new Date(now).toISOString();
+  let recoveredCount = 0;
+
+  for (const r of runningRows) {
+    const ts = new Date(String(r.updated_at || r.created_at)).getTime();
+    if (Number.isNaN(ts) || now - ts < staleAfterMs) continue;
+
+    const { data: reclaimed } = await supabase
+      .from("remediation_runs")
+      .update({
+        execution_status: "failed",
+        verification_status: "failed",
+        verification_summary:
+          (r.verification_summary ? `${String(r.verification_summary)} | ` : "") +
+          `Recovered interrupted execution lock after ${Math.round((now - ts) / 1000)}s timeout without completion.`,
+      })
+      .eq("id", r.id)
+      .eq("execution_status", "running")
+      .select("id")
+      .maybeSingle();
+
+    if (!reclaimed) continue;
+    recoveredCount += 1;
+
+    await supabase
+      .from("incidents")
+      .update({
+        status: "FAILED",
+        resolution_summary:
+          "Execution interrupted mid-flight before cloud confirmation; stale lock safely cleared for operator review or fallback.",
+      })
+      .eq("id", r.incident_id)
+      .eq("status", "EXECUTING");
+
+    await supabase
+      .from("monitored_services")
+      .update({ status: "degraded", last_checked_at: cutoffIso })
+      .eq("id", r.service_id)
+      .eq("status", "recovering");
+
+    await supabase.from("audit_logs").insert({
+      workspace_id: workspaceId,
+      incident_id: r.incident_id,
+      remediation_run_id: r.id,
+      actor_name: "Sentinel Execution Watchdog",
+      event_type: "STALE_EXECUTION_RECOVERED",
+      summary: `Recovered stalled execution_status="running" lock for action "${r.action_id}" (> ${Math.round(staleAfterMs / 1000)}s timeout).`,
+      details: { action_id: r.action_id, elapsed_ms: now - ts },
+    });
+  }
+
+  return recoveredCount;
 }
 
 /**
@@ -62,6 +250,9 @@ export async function runAutoFixWorkflow(params: {
     appOrigin,
     authorizationComment = "Authorized via 1-Click Autonomous Fix",
   } = params;
+
+  // Step 0: Recover any interrupted/stale execution locks before scanning runs
+  await recoverStaleExecutingRuns(supabase, workspace.id).catch(() => 0);
 
   let bundle = await loadIncidentBundle(supabase, workspace.id, incidentIdOrCode);
   if (!bundle) return null;
@@ -208,41 +399,63 @@ export async function runAutoFixWorkflow(params: {
     throw new Error(allowCheck.reason);
   }
 
-  // Step 2: Operator Authorization / Approval
+  // Step 2: Atomic Operator Authorization / Approval (guards duplicate approval rows)
   if (activeRun.approval_status === "pending") {
     const nowIso = new Date().toISOString();
-    await supabase.from("approvals").insert({
-      workspace_id: workspace.id,
-      remediation_run_id: activeRun.id,
-      incident_id: bundle.incident.id,
-      decision: "approved",
-      operator_user_id: member.user_id,
-      operator_name: member.display_name,
-      operator_email: member.email,
-      comment: authorizationComment,
-      decided_at: nowIso,
-    });
-
-    await supabase
+    const { data: approvalClaimed } = await supabase
       .from("remediation_runs")
       .update({ approval_status: "approved" })
-      .eq("id", activeRun.id);
+      .eq("id", activeRun.id)
+      .eq("approval_status", "pending")
+      .select("id")
+      .maybeSingle();
 
-    await supabase.from("audit_logs").insert({
-      workspace_id: workspace.id,
-      incident_id: bundle.incident.id,
-      remediation_run_id: activeRun.id,
-      actor_id: member.user_id,
-      actor_name: member.display_name,
-      event_type: "REMEDIATION_APPROVED",
-      summary: `${member.display_name} authorized "${actionId}" (${authorizationComment}).`,
-      details: { action_id: actionId, mode: "auto_fix", reason: authorizationComment },
-    });
+    if (approvalClaimed) {
+      await supabase.from("approvals").insert({
+        workspace_id: workspace.id,
+        remediation_run_id: activeRun.id,
+        incident_id: bundle.incident.id,
+        decision: "approved",
+        operator_user_id: member.user_id,
+        operator_name: member.display_name,
+        operator_email: member.email,
+        comment: authorizationComment,
+        decided_at: nowIso,
+      });
+
+      await supabase.from("audit_logs").insert({
+        workspace_id: workspace.id,
+        incident_id: bundle.incident.id,
+        remediation_run_id: activeRun.id,
+        actor_id: member.user_id,
+        actor_name: member.display_name,
+        event_type: "REMEDIATION_APPROVED",
+        summary: `${member.display_name} authorized "${actionId}" (${authorizationComment}).`,
+        details: { action_id: actionId, mode: "auto_fix", reason: authorizationComment },
+      });
+    }
   }
 
-  // Step 3: Controlled Idempotent Execution (Real Vercel Cloud / Webhook / Warmup)
+  // Step 3: Controlled Idempotent Execution (Real Vercel Cloud / Signed Webhook / Simulated Sandbox)
   let currentService: MonitoredService = bundle.service;
-  let cloudProof: CloudExecutionProof | null = null;
+  let cloudProof: CloudExecutionProof | null =
+    bundle.incident.ai_raw_report?.last_execution_proof ?? null;
+
+  if (activeRun.execution_status === "running") {
+    return {
+      ok: true,
+      inProgress: true,
+      conflict: true,
+      passed: false,
+      incidentId: bundle.incident.id,
+      incidentCode: bundle.incident.incident_code,
+      actionId,
+      aiModel,
+      summary: `${bundle.incident.incident_code} remediation is already running under another worker. Skipping duplicate verification.`,
+      cloudProof,
+    };
+  }
+
   if (activeRun.execution_status === "pending") {
     const { data: claimed } = await supabase
       .from("remediation_runs")
@@ -250,18 +463,35 @@ export async function runAutoFixWorkflow(params: {
         execution_status: "running",
         before_metrics: {
           latency_ms: Number(currentService.latency_ms),
-          cpu_pct: Number(currentService.cpu_pct),
-          memory_pct: Number(currentService.memory_pct),
+          cpu_pct: currentService.cpu_pct === null ? null : Number(currentService.cpu_pct),
+          memory_pct:
+            currentService.memory_pct === null ? null : Number(currentService.memory_pct),
           error_rate_pct: Number(currentService.error_rate_pct),
           availability: Number(currentService.availability),
         },
       })
       .eq("id", activeRun.id)
       .eq("execution_status", "pending")
+      .eq("approval_status", "approved")
       .select("id")
       .maybeSingle();
 
-    if (claimed) {
+    // Critical race safeguard: NEVER fall through to verification when another request owns the execution lock
+    if (!claimed) {
+      return {
+        ok: true,
+        inProgress: true,
+        conflict: true,
+        passed: false,
+        incidentId: bundle.incident.id,
+        incidentCode: bundle.incident.incident_code,
+        actionId,
+        aiModel,
+        summary: `Concurrent execution claim skipped for ${bundle.incident.incident_code}; another request owns execution.`,
+      };
+    }
+
+    try {
       await supabase
         .from("incidents")
         .update({ status: "EXECUTING" })
@@ -281,44 +511,12 @@ export async function runAutoFixWorkflow(params: {
         smartStrategy: bundle.incident.ai_raw_report?.smart_remediation_strategy ?? null,
       });
 
-      const effectiveSummary = cloudProof.real_changes_applied
-        ? `${actionSummary} Cloud Action: ${cloudProof.summary}.`
-        : cloudProof.warmup_action
-          ? `${actionSummary} (${cloudProof.summary})`
-          : actionSummary;
-
-      const isExternalOnly =
-        currentService.telemetry_mode === "external_probe" &&
-        !currentService.metadata?.runtime_telemetry;
-
-      const baseMeta = {
-        ...currentService.metadata,
-        ...(actionId === "rollback_release" || !isExternalOnly
-          ? { persistent_fault: false }
-          : {}),
-      };
-
-      const finalPatch = isExternalOnly
-        ? {
-            status: "recovering" as const,
-            metadata: baseMeta,
-            last_checked_at: new Date().toISOString(),
-          }
-        : {
-            ...patch,
-            metadata: {
-              ...baseMeta,
-              ...(patch.metadata ?? {}),
-            },
-          };
-
-      await supabase
-        .from("monitored_services")
-        .update(finalPatch)
-        .eq("id", currentService.id);
-
-      currentService = { ...currentService, ...finalPatch };
-      const execIso = new Date().toISOString();
+      const effectiveSummary =
+        cloudProof.mode === "unsupported"
+          ? cloudProof.summary
+          : cloudProof.real_changes_applied || cloudProof.mode === "simulated"
+            ? `${actionSummary} Cloud Proof: ${cloudProof.summary}.`
+            : `${actionSummary} (${cloudProof.summary})`;
 
       if (bundle.incident.ai_raw_report) {
         const updatedRaw: IncidentAiRawReport = {
@@ -330,6 +528,92 @@ export async function runAutoFixWorkflow(params: {
           .update({ ai_raw_report: updatedRaw })
           .eq("id", bundle.incident.id);
       }
+
+      const execIso = new Date().toISOString();
+
+      // If provider capability is unsupported (e.g. scale_worker without webhook), fail run cleanly & stage fallback
+      if (cloudProof.execution_mode === "unsupported" || cloudProof.mode === "unsupported") {
+        await supabase
+          .from("remediation_runs")
+          .update({
+            execution_status: "failed",
+            verification_status: "failed",
+            verification_summary: cloudProof.summary,
+          })
+          .eq("id", activeRun.id);
+
+        const altId = ACTION_REGISTRY[actionId].alternative_fallback;
+        const altSpec = ACTION_REGISTRY[altId];
+        await supabase.from("remediation_runs").insert({
+          workspace_id: workspace.id,
+          incident_id: bundle.incident.id,
+          service_id: currentService.id,
+          action_id: altId,
+          reason: `Fallback proposed because "${actionId}" is unsupported on this provider configuration.`,
+          expected_result: altSpec.expected_effect,
+          risk_level: altSpec.risk_level,
+          idempotency_key: `autofix-unsup-${bundle.incident.id}-${altId}-${Date.now()}`,
+          approval_status: "pending",
+          execution_status: "pending",
+          verification_status: "pending",
+          created_by: "Sentinel Capability Guard",
+        });
+
+        await supabase
+          .from("incidents")
+          .update({ status: "AWAITING_APPROVAL", resolution_summary: cloudProof.summary })
+          .eq("id", bundle.incident.id);
+
+        await supabase.from("audit_logs").insert({
+          workspace_id: workspace.id,
+          incident_id: bundle.incident.id,
+          remediation_run_id: activeRun.id,
+          actor_id: member.user_id,
+          actor_name: member.display_name,
+          event_type: "REMEDIATION_UNSUPPORTED",
+          summary: cloudProof.summary,
+          details: { action_id: actionId, fallback_action_id: altId },
+        });
+
+        return {
+          ok: true,
+          passed: false,
+          exhaustedRetries: false,
+          incidentId: bundle.incident.id,
+          incidentCode: bundle.incident.incident_code,
+          actionId,
+          aiModel,
+          summary: cloudProof.summary,
+          cloudProof,
+          alternativeActionId: altId,
+        };
+      }
+
+      const isExternalOnly =
+        currentService.telemetry_mode === "external_probe" &&
+        !currentService.metadata?.runtime_telemetry;
+
+      // Never wipe persistent_fault during execution; clear strictly AFTER verified rollback_release passes.
+      const finalPatch = isExternalOnly
+        ? {
+            status: "recovering" as const,
+            last_checked_at: execIso,
+          }
+        : {
+            ...patch,
+            metadata: {
+              ...currentService.metadata,
+              ...(patch.metadata ?? {}),
+              ...(currentService.metadata?.persistent_fault ? { persistent_fault: true } : {}),
+            },
+          };
+
+      await supabase
+        .from("monitored_services")
+        .update(finalPatch)
+        .eq("id", currentService.id);
+
+      currentService = { ...currentService, ...finalPatch };
 
       await supabase.from("log_entries").insert({
         workspace_id: workspace.id,
@@ -343,14 +627,22 @@ export async function runAutoFixWorkflow(params: {
         logged_at: execIso,
       });
 
+      const execFailed =
+        Boolean(cloudProof.vercel_action?.deployment_id) === false &&
+        cloudProof.steps_executed.some((s) => s.status === "failed") &&
+        !cloudProof.real_changes_applied;
+
       await supabase
         .from("remediation_runs")
-        .update({ execution_status: "succeeded", executed_at: execIso })
+        .update({
+          execution_status: execFailed ? "failed" : "succeeded",
+          executed_at: execIso,
+        })
         .eq("id", activeRun.id);
 
       await supabase
         .from("incidents")
-        .update({ status: "VERIFYING" })
+        .update({ status: execFailed ? "FAILED" : "VERIFYING" })
         .eq("id", bundle.incident.id);
 
       await supabase.from("audit_logs").insert({
@@ -359,11 +651,63 @@ export async function runAutoFixWorkflow(params: {
         remediation_run_id: activeRun.id,
         actor_id: member.user_id,
         actor_name: member.display_name,
-        event_type: "REMEDIATION_EXECUTED",
+        event_type: execFailed ? "REMEDIATION_EXECUTION_FAILED" : "REMEDIATION_EXECUTED",
         summary: effectiveSummary,
         details: { action_id: actionId, mode: "auto_fix", cloud_proof: cloudProof },
       });
+
+      if (execFailed) {
+        return {
+          ok: true,
+          passed: false,
+          incidentId: bundle.incident.id,
+          incidentCode: bundle.incident.incident_code,
+          actionId,
+          aiModel,
+          summary: effectiveSummary,
+          cloudProof,
+        };
+      }
+    } catch (err) {
+      await supabase
+        .from("remediation_runs")
+        .update({
+          execution_status: "failed",
+          verification_status: "failed",
+          verification_summary:
+            err instanceof Error ? err.message : "Execution interrupted unexpectedly.",
+        })
+        .eq("id", activeRun.id)
+        .eq("execution_status", "running");
+      await supabase
+        .from("incidents")
+        .update({ status: "FAILED" })
+        .eq("id", bundle.incident.id);
+      throw err;
     }
+  }
+
+  // Claim verification atomically so only one caller verifies an already-executed run
+  const { data: verifyClaimed } = await supabase
+    .from("remediation_runs")
+    .update({ verification_status: "verifying" })
+    .eq("id", activeRun.id)
+    .eq("verification_status", "pending")
+    .select("id")
+    .maybeSingle();
+
+  if (!verifyClaimed) {
+    return {
+      ok: true,
+      inProgress: true,
+      passed: false,
+      incidentId: bundle.incident.id,
+      incidentCode: bundle.incident.incident_code,
+      actionId,
+      aiModel,
+      summary: `Verification for ${bundle.incident.incident_code} is already in progress or completed.`,
+      cloudProof,
+    };
   }
 
   // Step 4: 3-Sample Recovery Verification
@@ -417,24 +761,54 @@ export async function runAutoFixWorkflow(params: {
     });
   }
 
+  // If deployment rollout is still QUEUED/BUILDING, hold verification cleanly without marking failed or resolved
+  if (outcome.awaitingRollout) {
+    await supabase
+      .from("remediation_runs")
+      .update({
+        verification_status: "pending",
+        verification_summary: outcome.summary,
+      })
+      .eq("id", activeRun.id);
+
+    await supabase
+      .from("incidents")
+      .update({ status: "VERIFYING", resolution_summary: outcome.summary })
+      .eq("id", bundle.incident.id);
+
+    return {
+      ok: true,
+      pendingRollout: true,
+      passed: false,
+      incidentId: bundle.incident.id,
+      incidentCode: bundle.incident.incident_code,
+      actionId,
+      aiModel,
+      summary: outcome.summary,
+      cloudProof,
+    };
+  }
+
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
 
-  await supabase.from("metric_samples").insert(
-    outcome.checks.map((c, idx) => ({
-      workspace_id: workspace.id,
-      service_id: currentService.id,
-      recorded_at: new Date(now - (2 - idx) * 4000).toISOString(),
-      latency_ms: c.latency_ms,
-      cpu_pct: c.cpu_pct,
-      memory_pct: c.memory_pct,
-      error_rate_pct: c.error_rate_pct,
-      throughput_rps: Number(currentService.throughput_rps),
-      is_anomalous: !c.healthy,
-      anomaly_score: c.healthy ? 0.05 : 4.2,
-      source: "verification",
-    })),
-  );
+  if (outcome.checks.length > 0) {
+    await supabase.from("metric_samples").insert(
+      outcome.checks.map((c, idx) => ({
+        workspace_id: workspace.id,
+        service_id: currentService.id,
+        recorded_at: new Date(now - (2 - idx) * 4000).toISOString(),
+        latency_ms: c.latency_ms,
+        cpu_pct: c.cpu_pct,
+        memory_pct: c.memory_pct,
+        error_rate_pct: c.error_rate_pct,
+        throughput_rps: Number(currentService.throughput_rps),
+        is_anomalous: !c.healthy,
+        anomaly_score: c.healthy ? 0.05 : 4.2,
+        source: "verification",
+      })),
+    );
+  }
 
   await supabase
     .from("remediation_runs")
@@ -457,6 +831,10 @@ export async function runAutoFixWorkflow(params: {
         memory_pct: outcome.afterMetrics.memory_pct,
         error_rate_pct: outcome.afterMetrics.error_rate_pct,
         availability: outcome.afterMetrics.availability,
+        metadata: {
+          ...currentService.metadata,
+          ...(actionId === "rollback_release" ? { persistent_fault: false } : {}),
+        },
         ...(lastHttpStatus ? { last_http_status: lastHttpStatus } : {}),
         last_checked_at: nowIso,
       })

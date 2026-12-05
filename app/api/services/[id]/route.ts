@@ -3,7 +3,9 @@ import { z } from "zod";
 import { getWorkspaceSession } from "@/lib/supabase/server";
 import { validateSafeExternalHttpsUrl } from "@/lib/sentinel/ssrf-guard";
 import {
+  buildDomainVerificationToken,
   encryptCloudSecret,
+  generateWebhookSecret,
   sanitizeServiceForClient,
 } from "@/lib/sentinel/cloud-control";
 import { isValidUuid, safeErrorResponse } from "@/lib/sentinel/security";
@@ -21,6 +23,7 @@ const UpdateServiceSchema = z.object({
   vercelTeamId: z.string().trim().max(80).optional().or(z.literal("")),
   vercelToken: z.string().trim().max(240).optional().or(z.literal("")),
   clearVercelToken: z.boolean().optional(),
+  regenerateWebhookSecret: z.boolean().optional(),
 });
 
 export async function GET(
@@ -115,22 +118,65 @@ export async function PATCH(
     return safeErrorResponse(400, "Invalid update fields.", "VALIDATION_ERROR");
   }
 
+  const { data: existingSvc } = await session.supabase
+    .from("monitored_services")
+    .select("id, endpoint_url, recovery_webhook_url, metadata")
+    .eq("workspace_id", session.workspace.id)
+    .eq("id", id)
+    .maybeSingle();
+
+  if (!existingSvc) {
+    return safeErrorResponse(404, "Service not found.", "NOT_FOUND");
+  }
+
+  const nextMeta: Record<string, unknown> = {
+    ...((existingSvc.metadata as Record<string, unknown> | null) ?? {}),
+  };
+  let metadataDirty = false;
+  let generatedWebhookSecret: string | null = null;
+
   const patch: Record<string, unknown> = {};
   if (parsed.data.endpointUrl) {
     const check = await validateSafeExternalHttpsUrl(parsed.data.endpointUrl);
     if (!check.valid) return safeErrorResponse(400, check.reason, "INVALID_URL");
-    patch.endpoint_url = check.url.toString();
+    const nextUrl = check.url.toString();
+    patch.endpoint_url = nextUrl;
+    if (nextUrl !== existingSvc.endpoint_url) {
+      const host = check.url.hostname.toLowerCase();
+      nextMeta.domain_verified = false;
+      nextMeta.domain_verification_host = host;
+      nextMeta.domain_verification_token = buildDomainVerificationToken(
+        session.workspace.id,
+        host,
+      );
+      delete nextMeta.domain_verification_method;
+      delete nextMeta.domain_verified_at;
+      metadataDirty = true;
+    }
   }
   if (parsed.data.recoveryWebhookUrl !== undefined) {
     if (!parsed.data.recoveryWebhookUrl) {
       patch.recovery_webhook_url = null;
+      if (nextMeta.webhook_secret_enc !== undefined) {
+        delete nextMeta.webhook_secret_enc;
+        metadataDirty = true;
+      }
     } else {
       const check = await validateSafeExternalHttpsUrl(
         parsed.data.recoveryWebhookUrl,
       );
       if (!check.valid) return safeErrorResponse(400, check.reason, "INVALID_URL");
       patch.recovery_webhook_url = check.url.toString();
+      if (!nextMeta.webhook_secret_enc || parsed.data.regenerateWebhookSecret) {
+        generatedWebhookSecret = generateWebhookSecret();
+        nextMeta.webhook_secret_enc = encryptCloudSecret(generatedWebhookSecret);
+        metadataDirty = true;
+      }
     }
+  } else if (parsed.data.regenerateWebhookSecret && existingSvc.recovery_webhook_url) {
+    generatedWebhookSecret = generateWebhookSecret();
+    nextMeta.webhook_secret_enc = encryptCloudSecret(generatedWebhookSecret);
+    metadataDirty = true;
   }
 
   if (
@@ -139,16 +185,6 @@ export async function PATCH(
     parsed.data.vercelToken !== undefined ||
     parsed.data.clearVercelToken
   ) {
-    const { data: existingSvc } = await session.supabase
-      .from("monitored_services")
-      .select("metadata")
-      .eq("workspace_id", session.workspace.id)
-      .eq("id", id)
-      .maybeSingle();
-
-    const nextMeta: Record<string, unknown> = {
-      ...((existingSvc?.metadata as Record<string, unknown> | null) ?? {}),
-    };
     if (parsed.data.vercelProjectId !== undefined) {
       if (parsed.data.vercelProjectId) nextMeta.vercel_project_id = parsed.data.vercelProjectId;
       else delete nextMeta.vercel_project_id;
@@ -164,7 +200,15 @@ export async function PATCH(
       nextMeta.vercel_token_enc = encryptCloudSecret(parsed.data.vercelToken);
       nextMeta.vercel_token_hint = `••••${parsed.data.vercelToken.slice(-4)}`;
     }
+    metadataDirty = true;
+  }
+
+  if (metadataDirty) {
     patch.metadata = nextMeta;
+  }
+
+  if (Object.keys(patch).length === 0) {
+    return safeErrorResponse(400, "No valid fields to update.", "VALIDATION_ERROR");
   }
 
   const { data, error } = await session.supabase
@@ -182,6 +226,7 @@ export async function PATCH(
   return NextResponse.json({
     ok: true,
     service: sanitizeServiceForClient(data as MonitoredService),
+    generatedWebhookSecret,
   });
 }
 

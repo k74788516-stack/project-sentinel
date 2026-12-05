@@ -13,7 +13,7 @@ import {
   isAdaptionConfigured,
 } from "@/lib/sentinel/adaption-evaluator";
 import { ACTION_REGISTRY, validateActionAllowlist } from "@/lib/sentinel/remediation-registry";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 import type { IncidentAiRawReport, MonitoredService } from "@/lib/sentinel/types";
 
@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const rl = checkRateLimit(`stress:${session.user.id}`, 10, 60_000);
+  const rl = await checkDistributedRateLimit(`stress:${session.user.id}`, 10, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(
       429,
@@ -85,10 +85,31 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const targetService =
-    (parsed.data.serviceSlug
-      ? httpsServices.find((s) => s.slug === parsed.data.serviceSlug)
-      : undefined) ?? httpsServices[0];
+  const verifiedHttpsServices = httpsServices.filter(
+    (s) => s.metadata?.domain_verified === true,
+  );
+
+  const requestedTarget = parsed.data.serviceSlug
+    ? httpsServices.find((s) => s.slug === parsed.data.serviceSlug)
+    : undefined;
+
+  if (requestedTarget && requestedTarget.metadata?.domain_verified !== true) {
+    return safeErrorResponse(
+      403,
+      `Domain ownership verification is required before running load tests against "${requestedTarget.name}". Complete DNS TXT or /.well-known/sentinel-verify.txt verification in Services first.`,
+      "DOMAIN_UNVERIFIED",
+    );
+  }
+
+  if (verifiedHttpsServices.length === 0) {
+    return safeErrorResponse(
+      403,
+      "None of your registered HTTPS domains have completed ownership verification yet. Verify domain ownership in Services before running stress tests.",
+      "DOMAIN_UNVERIFIED",
+    );
+  }
+
+  const targetService = requestedTarget ?? verifiedHttpsServices[0];
 
   let summary;
   try {
@@ -165,14 +186,18 @@ export async function POST(req: NextRequest) {
         w.observedCpuPct !== null
           ? w.observedCpuPct
           : isExternalOnly
-            ? 0
-            : Number(latestService.cpu_pct),
+            ? null
+            : latestService.cpu_pct === null
+              ? null
+              : Number(latestService.cpu_pct),
       memory_pct:
         w.observedMemoryPct !== null
           ? w.observedMemoryPct
           : isExternalOnly
-            ? 0
-            : Number(latestService.memory_pct),
+            ? null
+            : latestService.memory_pct === null
+              ? null
+              : Number(latestService.memory_pct),
       error_rate_pct: w.errorRatePct,
       throughput_rps: w.throughputRps,
       service_status: waveStatus,

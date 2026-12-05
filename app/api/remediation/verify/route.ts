@@ -4,7 +4,7 @@ import { getWorkspaceSession } from "@/lib/supabase/server";
 import { evaluateRecoveryVerification } from "@/lib/sentinel/verification-engine";
 import { verifyExternalServiceRecovery } from "@/lib/sentinel/cloud-control";
 import { ACTION_REGISTRY } from "@/lib/sentinel/remediation-registry";
-import { MAX_AUTONOMOUS_ATTEMPTS } from "@/app/api/incidents/auto-escalate/route";
+import { MAX_AUTONOMOUS_ATTEMPTS } from "@/lib/sentinel/auto-fix";
 import { isValidUuid, safeErrorResponse } from "@/lib/sentinel/security";
 import type { AnomalyThresholds } from "@/lib/sentinel/anomaly-engine";
 import type {
@@ -70,6 +70,22 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const { data: verifyLock } = await supabase
+    .from("remediation_runs")
+    .update({ verification_status: "verifying" })
+    .eq("id", run.id)
+    .eq("verification_status", "pending")
+    .select("id")
+    .maybeSingle();
+
+  if (!verifyLock) {
+    return safeErrorResponse(
+      409,
+      "Verification is already running or completed for this run.",
+      "VERIFY_CONFLICT",
+    );
+  }
+
   const { data: serviceRow } = await supabase
     .from("monitored_services")
     .select("*")
@@ -84,6 +100,11 @@ export async function POST(req: NextRequest) {
     .single();
 
   if (!serviceRow || !incidentRow) {
+    await supabase
+      .from("remediation_runs")
+      .update({ verification_status: "pending" })
+      .eq("id", run.id)
+      .eq("verification_status", "verifying");
     return safeErrorResponse(404, "Service or incident not found.", "NOT_FOUND");
   }
 
@@ -141,25 +162,44 @@ export async function POST(req: NextRequest) {
     });
   }
 
+  if (outcome.awaitingRollout) {
+    await supabase
+      .from("remediation_runs")
+      .update({
+        verification_status: "pending",
+        verification_summary: outcome.summary,
+      })
+      .eq("id", run.id);
+
+    return NextResponse.json({
+      ok: true,
+      passed: false,
+      awaitingRollout: true,
+      outcome,
+    });
+  }
+
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
 
   // Persist 3 verification telemetry samples to metric_samples
-  await supabase.from("metric_samples").insert(
-    outcome.checks.map((c, idx) => ({
-      workspace_id: workspace.id,
-      service_id: service.id,
-      recorded_at: new Date(now - (2 - idx) * 5000).toISOString(),
-      latency_ms: c.latency_ms,
-      cpu_pct: c.cpu_pct,
-      memory_pct: c.memory_pct,
-      error_rate_pct: c.error_rate_pct,
-      throughput_rps: Number(service.throughput_rps),
-      is_anomalous: !c.healthy,
-      anomaly_score: c.healthy ? 0.05 : 4.2,
-      source: "verification",
-    })),
-  );
+  if (outcome.checks.length > 0) {
+    await supabase.from("metric_samples").insert(
+      outcome.checks.map((c, idx) => ({
+        workspace_id: workspace.id,
+        service_id: service.id,
+        recorded_at: new Date(now - (2 - idx) * 5000).toISOString(),
+        latency_ms: c.latency_ms,
+        cpu_pct: c.cpu_pct,
+        memory_pct: c.memory_pct,
+        error_rate_pct: c.error_rate_pct,
+        throughput_rps: Number(service.throughput_rps),
+        is_anomalous: !c.healthy,
+        anomaly_score: c.healthy ? 0.05 : 4.2,
+        source: "verification",
+      })),
+    );
+  }
 
   await supabase
     .from("remediation_runs")
@@ -182,6 +222,10 @@ export async function POST(req: NextRequest) {
         memory_pct: outcome.afterMetrics.memory_pct,
         error_rate_pct: outcome.afterMetrics.error_rate_pct,
         availability: outcome.afterMetrics.availability,
+        metadata: {
+          ...service.metadata,
+          ...(run.action_id === "rollback_release" ? { persistent_fault: false } : {}),
+        },
         ...(lastHttpStatus ? { last_http_status: lastHttpStatus } : {}),
         last_checked_at: nowIso,
       })

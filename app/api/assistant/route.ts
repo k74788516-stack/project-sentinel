@@ -4,7 +4,7 @@ import { getWorkspaceSession } from "@/lib/supabase/server";
 import { askServerAssistant } from "@/lib/sentinel/ai-investigator";
 import { ADAPTION_ALLOWED_MODELS } from "@/lib/sentinel/adaption-evaluator";
 import { sanitizeServiceForClient } from "@/lib/sentinel/cloud-control";
-import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { checkDistributedRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 import type {
   IncidentRecord,
@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
     return safeErrorResponse(401, "Authentication required.", "UNAUTHORIZED");
   }
 
-  const rl = checkRateLimit(`server-chat:${session.user.id}`, 35, 60_000);
+  const rl = await checkDistributedRateLimit(`server-chat:${session.user.id}`, 35, 60_000);
   if (!rl.allowed) {
     return safeErrorResponse(429, "Chat rate limit exceeded. Wait a few seconds.", "RATE_LIMITED");
   }

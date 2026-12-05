@@ -54,14 +54,22 @@ export type SmartRemediationStrategy = z.infer<
 >;
 
 export interface CloudExecutionProof {
-  mode: "vercel_api" | "webhook" | "vercel_and_webhook" | "http_warmup_only";
+  mode:
+    | "vercel_api"
+    | "webhook"
+    | "vercel_and_webhook"
+    | "http_warmup_only"
+    | "simulated"
+    | "unsupported";
+  execution_mode?: "real_cloud" | "webhook" | "simulated" | "unsupported";
+  pending_rollout?: boolean;
   action_id: RemediationActionId;
   real_changes_applied: boolean;
   target_endpoint: string | null;
   steps_executed: Array<{
     step: string;
     target: string;
-    status: "succeeded" | "skipped" | "failed";
+    status: "succeeded" | "pending" | "skipped" | "failed" | "unsupported";
     detail: string;
     timestamp: string;
   }>;
@@ -76,6 +84,7 @@ export interface CloudExecutionProof {
   webhook_action?: {
     url_host: string;
     http_status?: number;
+    signed?: boolean;
     response_excerpt?: string;
   };
   warmup_action?: {
@@ -205,8 +214,8 @@ export interface MonitoredService {
   status: ServiceStatus;
   availability: number;
   latency_ms: number;
-  cpu_pct: number;
-  memory_pct: number;
+  cpu_pct: number | null;
+  memory_pct: number | null;
   error_rate_pct: number;
   throughput_rps: number;
   replica_count: number;
@@ -230,8 +239,8 @@ export interface MetricSample {
   service_id: string;
   recorded_at: string;
   latency_ms: number;
-  cpu_pct: number;
-  memory_pct: number;
+  cpu_pct: number | null;
+  memory_pct: number | null;
   error_rate_pct: number;
   throughput_rps: number;
   is_anomalous: boolean;
@@ -325,15 +334,17 @@ export interface RemediationRun {
     sample: number;
     healthy: boolean;
     latency_ms: number;
-    cpu_pct: number;
-    memory_pct: number;
+    cpu_pct: number | null;
+    memory_pct: number | null;
     error_rate_pct: number;
+    reason?: string;
   }>;
   verification_summary: string | null;
   created_by: string;
   executed_at: string | null;
   verified_at: string | null;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface ApprovalRecord {
