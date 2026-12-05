@@ -23,6 +23,7 @@ import {
   LogOut,
   Zap,
   Flame,
+  MessageSquare,
 } from "lucide-react";
 import { SENTINEL_PAGES, type SentinelPage } from "./ui-helpers";
 
@@ -284,6 +285,16 @@ export function Topbar({
           <Search size={15} />
           <span>Search services, incidents, KB…</span>
           <kbd>⌘ K</kbd>
+        </button>
+
+        <button
+          type="button"
+          className="secondary top-fault-btn"
+          onClick={() => openModal("chat")}
+          title="Ask Adaption AI any question about your servers & websites"
+        >
+          <MessageSquare size={13} />
+          <span>Server Chat</span>
         </button>
 
         <button

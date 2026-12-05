@@ -26,6 +26,7 @@ import {
 } from "@/lib/sentinel/types";
 import {
   askIncidentAssistant,
+  askServerAssistant,
   investigateIncidentWithGemini,
 } from "@/lib/sentinel/ai-investigator";
 import { redactSensitiveText } from "@/lib/sentinel/security";
@@ -925,6 +926,77 @@ describe("Real HTTP & Grafana k6 Stress Test Engine", () => {
       else process.env.GRAFANA_K6_TOKEN = prevToken;
       if (prevStack === undefined) delete process.env.GRAFANA_K6_STACK_ID;
       else process.env.GRAFANA_K6_STACK_ID = prevStack;
+    }
+  });
+});
+
+describe("Global Server AI Assistant", () => {
+  it("answers workspace-wide server questions via Adaption AI using live infrastructure context", async () => {
+    const prevKey = process.env.ADAPTION_API_KEY;
+    process.env.ADAPTION_API_KEY = "pt_live_server_chat_test";
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: "resp_srv_1",
+          model: "gemma-4-26b-a4b-it",
+          output_text: JSON.stringify({
+            answer:
+              "FixMyCampus is healthy (25ms), while Backend-FixMyCmapus had a temporary CPU spike that auto-healed cleanly.",
+          }),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    try {
+      const reply = await askServerAssistant({
+        question: "How is my website doing right now?",
+        ctx: {
+          workspaceName: "CampusFix",
+          environment: "production",
+          autonomousSelfHeal: true,
+          thresholds: {
+            cpuWarningPct: 80,
+            memoryWarningPct: 85,
+            latencyWarningMs: 2500,
+            errorRateWarningPct: 1,
+          },
+          services: [
+            {
+              name: "FixMyCampus",
+              tier: "web",
+              status: "healthy",
+              endpointUrl: "https://fixmycampus.vercel.app",
+              latencyMs: 25,
+              cpuPct: 0,
+              memoryPct: 0,
+              errorRatePct: 0,
+              availability: 100,
+              activeVersion: "v1.0.0",
+              telemetryMode: "external_probe",
+            },
+          ],
+          topologyPaths: [
+            {
+              source: "FixMyCampus",
+              target: "Backend-FixMyCmapus",
+              type: "sync_http",
+              criticality: "critical",
+            },
+          ],
+          incidents: [],
+          recentLogs: [],
+          kbEntries: [],
+        },
+      });
+      expect(reply.status).toBe("completed");
+      expect(reply.model).toBe("gemma-4-26b-a4b-it");
+      expect(reply.answer).toContain("FixMyCampus");
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevKey === undefined) delete process.env.ADAPTION_API_KEY;
+      else process.env.ADAPTION_API_KEY = prevKey;
     }
   });
 });

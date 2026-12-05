@@ -49,8 +49,8 @@ export async function GET(req: NextRequest) {
       .select("*")
       .eq("workspace_id", workspace.id)
       .gte("recorded_at", metricCutoff)
-      .order("recorded_at", { ascending: true })
-      .limit(360),
+      .order("recorded_at", { ascending: false })
+      .limit(600),
     supabase
       .from("incidents")
       .select("*")
@@ -126,7 +126,8 @@ export async function GET(req: NextRequest) {
     }
   >();
 
-  for (const m of metrics ?? []) {
+  const orderedMetrics = [...(metrics ?? [])].reverse();
+  for (const m of orderedMetrics) {
     const dt = new Date(String(m.recorded_at));
     let key: string;
     let label: string;
@@ -135,17 +136,17 @@ export async function GET(req: NextRequest) {
       dt.setUTCMilliseconds(0);
       dt.setUTCSeconds(Math.floor(dt.getUTCSeconds() / 5) * 5);
       key = dt.toISOString();
-      label = dt.toISOString().slice(11, 19);
+      label = `${dt.toISOString().slice(11, 19)} UTC`;
     } else if (windowHours === 1) {
       dt.setUTCMilliseconds(0);
       dt.setUTCSeconds(Math.floor(dt.getUTCSeconds() / 15) * 15);
       key = dt.toISOString();
-      label = dt.toISOString().slice(11, 19);
+      label = `${dt.toISOString().slice(11, 19)} UTC`;
     } else {
       dt.setUTCSeconds(0, 0);
       dt.setUTCMinutes(Math.floor(dt.getUTCMinutes() / 2) * 2);
       key = dt.toISOString();
-      label = dt.toISOString().slice(11, 16);
+      label = `${dt.toISOString().slice(11, 16)} UTC`;
     }
     const cur = buckets.get(key) ?? {
       time: label,

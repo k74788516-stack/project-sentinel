@@ -570,3 +570,146 @@ Operator Question: ${cleanQ}`;
     status: "fallback",
   };
 }
+
+export interface ServerAssistantContext {
+  workspaceName: string;
+  environment: string;
+  autonomousSelfHeal: boolean;
+  thresholds: {
+    cpuWarningPct: number;
+    memoryWarningPct: number;
+    latencyWarningMs: number;
+    errorRateWarningPct: number;
+  };
+  services: Array<{
+    name: string;
+    tier: string;
+    status: string;
+    endpointUrl: string | null;
+    latencyMs: number;
+    cpuPct: number;
+    memoryPct: number;
+    errorRatePct: number;
+    availability: number;
+    activeVersion: string;
+    telemetryMode: string;
+  }>;
+  topologyPaths: Array<{ source: string; target: string; type: string; criticality: string }>;
+  incidents: Array<{
+    code: string;
+    service: string;
+    title: string;
+    severity: string;
+    status: string;
+    mttrSeconds: number | null;
+    rootCause: string | null;
+    detectedAt: string;
+  }>;
+  recentLogs: Array<{ level: string; service: string; message: string; loggedAt: string }>;
+  kbEntries: Array<{ service: string; pattern: string; action: string; seconds: number }>;
+  historyMessages?: Array<{ role: "user" | "assistant"; text: string }>;
+}
+
+/**
+ * Workspace-wide plain-English Server AI Chatbot powered by Adaption AI.
+ * Answers any operator question across all connected websites, backends, topology paths,
+ * active/past incidents, performance, and remediation actions.
+ */
+export async function askServerAssistant(params: {
+  question: string;
+  ctx: ServerAssistantContext;
+  preferredModel?: string;
+}): Promise<{ answer: string; model: string; status: "completed" | "fallback" }> {
+  const apiKey = process.env.ADAPTION_API_KEY?.trim();
+  const cleanQ = redactSensitiveText(params.question.trim());
+
+  const activeIncs = params.ctx.incidents.filter(
+    (i) => i.status !== "RESOLVED" && i.status !== "FAILED",
+  );
+  const healthyCount = params.ctx.services.filter((s) => s.status === "healthy").length;
+
+  if (!apiKey) {
+    return {
+      answer: `Workspace ${params.ctx.workspaceName} currently has ${healthyCount}/${params.ctx.services.length} healthy services and ${activeIncs.length} open incident(s).${activeIncs[0] ? ` Active issue: ${activeIncs[0].code} on ${activeIncs[0].service} (${activeIncs[0].title}).` : " All monitored systems are currently healthy."}`,
+      model: "deterministic-fallback-v1",
+      status: "fallback",
+    };
+  }
+
+  const instructions = `You are Project Sentinel's friendly, helpful Server AI Assistant powered by Adaption AI.
+Answer ANY question the user asks about their entire server, websites, connected components, latency, CPU, crashes, topology paths, past issues, or how to prevent failures.
+Speak in CLEAR, SIMPLE PLAIN ENGLISH (2 to 4 crisp sentences max) so even someone with zero technical background immediately understands.
+Base your numbers and facts strictly on the live workspace snapshot below. Never invent metrics, shell commands, or API keys.
+Respond strictly as valid JSON: { "answer": "your helpful plain-English answer" }`;
+
+  const historySnippet = (params.ctx.historyMessages ?? [])
+    .slice(-4)
+    .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${redactSensitiveText(m.text)}`)
+    .join("\n");
+
+  const inputPrompt = `Workspace: ${params.ctx.workspaceName} (${params.ctx.environment}), Autonomous 30s Auto-Resolve: ${params.ctx.autonomousSelfHeal ? "ON" : "OFF"}
+SLO Thresholds: CPU ${params.ctx.thresholds.cpuWarningPct}%, Memory ${params.ctx.thresholds.memoryWarningPct}%, Speed ${params.ctx.thresholds.latencyWarningMs}ms, Errors ${params.ctx.thresholds.errorRateWarningPct}%
+Services (${params.ctx.services.length}):
+${params.ctx.services.map((s) => `- ${s.name} [${s.tier}]: status=${s.status}, avail=${s.availability}%, latency=${s.latencyMs}ms, cpu=${s.telemetryMode === "external_probe" && s.cpuPct === 0 ? "probe-only" : `${s.cpuPct}%`}, mem=${s.telemetryMode === "external_probe" && s.memoryPct === 0 ? "probe-only" : `${s.memoryPct}%`}, err=${s.errorRatePct}%, version=${s.activeVersion}`).join("\n") || "None"}
+Topology Connections: ${params.ctx.topologyPaths.map((p) => `${p.source} -> ${p.target} (${p.type})`).join(" | ") || "None mapped"}
+Recent Incidents (${params.ctx.incidents.length}):
+${params.ctx.incidents.slice(0, 6).map((i) => `- ${i.code} [${i.status}, ${i.severity}] ${i.service}: ${i.title}${i.rootCause ? ` | AI Cause: ${i.rootCause}` : ""}${i.mttrSeconds ? ` | Fixed in ${i.mttrSeconds}s` : ""}`).join("\n") || "None"}
+Recent Events & Logs:
+${params.ctx.recentLogs.slice(0, 6).map((l) => `- [${l.level}] ${l.service}: ${redactSensitiveText(l.message)}`).join("\n") || "None"}
+Learned Fixes (Knowledge Base):
+${params.ctx.kbEntries.slice(0, 4).map((k) => `- ${k.service}: ${k.pattern} -> ${k.action} (${k.seconds}s)`).join("\n") || "None"}
+${historySnippet ? `\nRecent Chat History:\n${historySnippet}\n` : ""}
+User Question: ${cleanQ}`;
+
+  const candidates = Array.from(
+    new Set(
+      [
+        params.preferredModel,
+        process.env.ADAPTION_COPILOT_MODEL,
+        ADAPTION_COPILOT_DEFAULT_MODEL,
+        ...ADAPTION_ALLOWED_MODELS,
+      ].filter((m): m is string => Boolean(m && m.trim())),
+    ),
+  );
+
+  for (const model of candidates) {
+    try {
+      const response = await callAdaptionResponsesApi({
+        apiKey,
+        model,
+        instructions,
+        input: inputPrompt,
+        maxOutputTokens: 450,
+      });
+
+      const jsonText = extractAdaptionJsonObject(response.text);
+      try {
+        const parsed = JSON.parse(jsonText) as { answer?: unknown };
+        if (typeof parsed.answer === "string" && parsed.answer.trim().length > 0) {
+          return {
+            answer: redactSensitiveText(parsed.answer.trim()),
+            model: response.model,
+            status: "completed",
+          };
+        }
+      } catch {
+        const plain = response.text.trim();
+        if (plain.length >= 12) {
+          return {
+            answer: redactSensitiveText(plain),
+            model: response.model,
+            status: "completed",
+          };
+        }
+      }
+    } catch {
+      // Try next Adaption model
+    }
+  }
+
+  return {
+    answer: `Your workspace (${params.ctx.workspaceName}) has ${healthyCount}/${params.ctx.services.length} healthy components and ${activeIncs.length} open incident(s).${activeIncs[0] ? ` Latest active issue: ${activeIncs[0].code} on ${activeIncs[0].service}.` : ""}`,
+    model: "deterministic-fallback-v1",
+    status: "fallback",
+  };
+}

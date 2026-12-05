@@ -4,12 +4,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Sparkles,
   ArrowRight,
-  Send,
   Database,
   ShieldCheck,
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  MessageSquare,
   RefreshCw,
 } from "lucide-react";
 import {
@@ -26,17 +26,8 @@ import type {
   IncidentRecord,
 } from "@/lib/sentinel/types";
 import {
-  ADAPTION_ALLOWED_MODELS,
   ADAPTION_COPILOT_DEFAULT_MODEL,
 } from "@/lib/sentinel/adaption-evaluator";
-
-interface CopilotTurn {
-  id: string;
-  question: string;
-  answer: string;
-  model: string;
-  status: string;
-}
 
 export function InvestigationView({
   incidents,
@@ -45,6 +36,7 @@ export function InvestigationView({
   onRefreshDashboard,
   onNavigate,
   onNotify,
+  onOpenChat,
 }: {
   incidents: IncidentRecord[];
   selectedIncidentId: string;
@@ -52,20 +44,10 @@ export function InvestigationView({
   onRefreshDashboard: () => Promise<void>;
   onNavigate: (p: SentinelPage) => void;
   onNotify: (kind: "success" | "error" | "info", message: string) => void;
+  onOpenChat?: () => void;
 }) {
   const [bundle, setBundle] = useState<IncidentBundle | null>(null);
   const [running, setRunning] = useState(false);
-  const [question, setQuestion] = useState("");
-  const [copilotModel, setCopilotModel] = useState<string>(
-    ADAPTION_COPILOT_DEFAULT_MODEL,
-  );
-  const copilotModelRef = useRef(copilotModel);
-  useEffect(() => {
-    copilotModelRef.current = copilotModel;
-  }, [copilotModel]);
-
-  const [asking, setAsking] = useState(false);
-  const [turns, setTurns] = useState<CopilotTurn[]>([]);
   const [showAllEvidence, setShowAllEvidence] = useState(false);
   const [showAllLogs, setShowAllLogs] = useState(false);
   const [historyAnalysis, setHistoryAnalysis] =
@@ -82,7 +64,7 @@ export function InvestigationView({
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ model: modelOverride || copilotModelRef.current }),
+            body: JSON.stringify({ model: modelOverride || ADAPTION_COPILOT_DEFAULT_MODEL }),
           },
         );
         if (res.ok) {
@@ -152,46 +134,6 @@ export function InvestigationView({
       await onRefreshDashboard();
     } finally {
       setRunning(false);
-    }
-  }
-
-  async function askCopilot(promptText: string) {
-    const clean = promptText.trim();
-    if (!clean || !selectedIncidentId) return;
-    setAsking(true);
-    try {
-      const res = await fetch(
-        `/api/incidents/${encodeURIComponent(selectedIncidentId)}/assistant`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: clean, model: copilotModel }),
-        },
-      );
-      const json = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        answer?: string;
-        model?: string;
-        status?: string;
-      };
-      if (!res.ok || !json.answer) {
-        onNotify("error", json.error || "Copilot request failed.");
-        return;
-      }
-      setTurns((prev) => [
-        ...prev,
-        {
-          id: `${selectedIncidentId}-${Date.now()}`,
-          question: clean,
-          answer: json.answer!,
-          model: json.model || copilotModel,
-          status: json.status || "completed",
-        },
-      ]);
-      setQuestion("");
-    } finally {
-      setAsking(false);
     }
   }
 
@@ -365,43 +307,23 @@ export function InvestigationView({
             </details>
           </section>
 
-          <section className="panel content-card">
-            <div className="eyebrow">
-              <Sparkles size={12} /> ADAPTION AI POSTMORTEM COPILOT
-            </div>
-            <p>Ask Adaption AI follow-up questions about how {inc.incident_code} was resolved.</p>
-            <div className="chat-history">
-              {turns.map((t) => (
-                <div key={t.id}>
-                  <b>{t.question}</b>
-                  <p>{t.answer}</p>
+          {onOpenChat && (
+            <section className="panel content-card">
+              <div className="panel-head full-width wrap">
+                <div>
+                  <div className="eyebrow">
+                    <Sparkles size={12} /> ADAPTION AI SERVER ASSISTANT
+                  </div>
+                  <p style={{ margin: 0 }}>
+                    Have follow-up questions about how {inc.incident_code} was resolved or your overall server health?
+                  </p>
                 </div>
-              ))}
-            </div>
-            <form
-              className="composer"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void askCopilot(question);
-              }}
-            >
-              <input
-                aria-label="Ask Adaption SRE Copilot"
-                placeholder={`Ask Adaption AI about ${inc.incident_code} resolution…`}
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-                maxLength={600}
-              />
-              <button
-                type="submit"
-                className="primary"
-                disabled={asking || !question.trim()}
-              >
-                <Send size={15} />
-                {asking ? "Thinking…" : "Ask"}
-              </button>
-            </form>
-          </section>
+                <button type="button" className="primary" onClick={onOpenChat}>
+                  <MessageSquare size={14} /> Open Server AI Chat
+                </button>
+              </div>
+            </section>
+          )}
         </>
       )}
 
@@ -567,178 +489,109 @@ export function InvestigationView({
             </section>
           </div>
 
-          {/* Historical Knowledge Base Precedents + Adaption AI SRE Copilot */}
-          <div className="two-col">
-            <section className="panel content-card">
-              <div className="panel-head full-width wrap">
-                <div className="panel-name">
-                  <BookOpen size={16} className="purple" />
-                  <h3>Adaption AI Historical Intelligence</h3>
-                </div>
+          {/* Historical Knowledge Base Precedents */}
+          <section className="panel content-card">
+            <div className="panel-head full-width wrap">
+              <div className="panel-name">
+                <BookOpen size={16} className="purple" />
+                <h3>Adaption AI Historical Intelligence</h3>
+              </div>
+              <div className="inline">
                 <button
                   type="button"
                   className="secondary"
                   disabled={analyzingHistory}
-                  onClick={() => void runHistoryAnalysis(inc.id, copilotModel)}
+                  onClick={() => void runHistoryAnalysis(inc.id)}
                 >
                   <RefreshCw size={13} className={analyzingHistory ? "spin" : ""} />
                   {analyzingHistory ? "Analyzing History…" : "Analyze Full History"}
                 </button>
+                {onOpenChat && (
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={onOpenChat}
+                  >
+                    <MessageSquare size={14} /> Ask Server AI Chat
+                  </button>
+                )}
               </div>
+            </div>
 
-              {analyzingHistory && !historyAnalysis ? (
-                <p className="muted">
-                  Adaption AI is synthesizing all past incidents, remediation outcomes, and
-                  Knowledge Base postmortems…
-                </p>
-              ) : historyAnalysis ? (
-                <div className="stack full-width">
-                  <div className="inline wrap">
-                    <StatusPill text={historyAnalysis.status} />
-                    <span className="pill purple mono">{historyAnalysis.model}</span>
-                    <small className="mono muted">
-                      Analyzed {historyAnalysis.records_analyzed.incidents} incidents ·{" "}
-                      {historyAnalysis.records_analyzed.remediation_runs} runs ·{" "}
-                      {historyAnalysis.records_analyzed.kb_entries} KB entries ·{" "}
-                      confidence: {historyAnalysis.pattern_confidence}
-                    </small>
-                  </div>
-
-                  <p>{historyAnalysis.executive_summary}</p>
-
-                  <div className="two-col full-width">
-                    <div className="code">
-                      <small className="green">What Worked Before</small>
-                      <p>{historyAnalysis.effective_precedents}</p>
-                    </div>
-                    <div className="code">
-                      <small className="amber">What Didn&apos;t Work</small>
-                      <p>{historyAnalysis.failed_approaches_to_avoid}</p>
-                    </div>
-                  </div>
-
-                  <div className="notice full-width">
-                    <Sparkles size={14} className="purple" />
-                    <span>
-                      <strong>Takeaway:</strong> {historyAnalysis.recommended_lesson}
-                    </span>
-                  </div>
-
-                  <details className="full-width">
-                    <summary className="muted">
-                      Show recurring patterns ({historyAnalysis.recurring_patterns.length})
-                    </summary>
-                    <div className="code full-width stack" style={{ marginTop: 8 }}>
-                      {historyAnalysis.recurring_patterns.map((pat, idx) => (
-                        <p key={idx}>• {pat}</p>
-                      ))}
-                    </div>
-                  </details>
+            {analyzingHistory && !historyAnalysis ? (
+              <p className="muted">
+                Adaption AI is synthesizing past incidents, recovery runs, and Knowledge Base entries…
+              </p>
+            ) : historyAnalysis ? (
+              <div className="stack full-width">
+                <div className="inline wrap">
+                  <StatusPill text={historyAnalysis.status} />
+                  <span className="pill purple mono">{historyAnalysis.model}</span>
+                  <small className="mono muted">
+                    Analyzed {historyAnalysis.records_analyzed.incidents} incidents ·{" "}
+                    {historyAnalysis.records_analyzed.remediation_runs} runs ·{" "}
+                    {historyAnalysis.records_analyzed.kb_entries} KB entries ·{" "}
+                    confidence: {historyAnalysis.pattern_confidence}
+                  </small>
                 </div>
-              ) : (
-                <p className="muted">
-                  Click Analyze Full History to synthesize historical patterns with Adaption AI.
-                </p>
-              )}
 
-              {bundle.historicalKb.length > 0 && (
+                <p>{historyAnalysis.executive_summary}</p>
+
+                <div className="two-col full-width">
+                  <div className="code">
+                    <small className="green">What Worked Before</small>
+                    <p>{historyAnalysis.effective_precedents}</p>
+                  </div>
+                  <div className="code">
+                    <small className="amber">What Didn&apos;t Work</small>
+                    <p>{historyAnalysis.failed_approaches_to_avoid}</p>
+                  </div>
+                </div>
+
+                <div className="notice full-width">
+                  <Sparkles size={14} className="purple" />
+                  <span>
+                    <strong>Takeaway:</strong> {historyAnalysis.recommended_lesson}
+                  </span>
+                </div>
+
                 <details className="full-width">
-                  <summary>
-                    Raw Knowledge Base Postmortems ({bundle.historicalKb.length})
+                  <summary className="muted">
+                    Show recurring patterns ({historyAnalysis.recurring_patterns.length})
                   </summary>
-                  <div className="stack full-width" style={{ marginTop: 8 }}>
-                    {bundle.historicalKb.slice(0, 5).map((kb) => (
-                      <div className="code full-width" key={kb.id}>
-                        <div className="inline">
-                          <StatusPill text={kb.remediation_action} />
-                          <small className="mono">{kb.resolution_seconds}s MTTR</small>
-                        </div>
-                        <strong>{kb.service_name}: {kb.problem_pattern}</strong>
-                        <p>{kb.root_cause}</p>
-                      </div>
+                  <div className="code full-width stack" style={{ marginTop: 8 }}>
+                    {historyAnalysis.recurring_patterns.map((pat, idx) => (
+                      <p key={idx}>• {pat}</p>
                     ))}
                   </div>
                 </details>
-              )}
-            </section>
-
-            <section className="panel content-card">
-              <div className="panel-head full-width wrap">
-                <div className="eyebrow">
-                  <Sparkles size={12} /> ADAPTION AI SRE COPILOT (READ-ONLY GROUNDED Q&amp;A)
-                </div>
-                <select
-                  aria-label="Adaption Reply AI Model"
-                  value={copilotModel}
-                  onChange={(e) => setCopilotModel(e.target.value)}
-                >
-                  {ADAPTION_ALLOWED_MODELS.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
               </div>
-              <p>
-                Ask Adaption AI questions grounded strictly in {inc.incident_code} metrics,
-                logs, and dependency telemetry.
+            ) : (
+              <p className="muted">
+                Click Analyze Full History to synthesize historical patterns with Adaption AI.
               </p>
+            )}
 
-              <div className="inline">
-                {[
-                  "What evidence confirms the root cause?",
-                  "Which downstream services are impacted?",
-                  "What happens if we execute the recommended action?",
-                ].map((preset) => (
-                  <button
-                    type="button"
-                    key={preset}
-                    className="secondary"
-                    disabled={asking}
-                    onClick={() => askCopilot(preset)}
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
-
-              <div className="chat-history">
-                {turns.map((t) => (
-                  <div key={t.id}>
-                    <b>{t.question}</b>
-                    <p>{t.answer}</p>
-                    <small className="mono purple">
-                      {t.model} · {t.status} · {inc.incident_code}
-                    </small>
-                  </div>
-                ))}
-              </div>
-
-              <form
-                className="composer"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void askCopilot(question);
-                }}
-              >
-                <input
-                  aria-label="Ask Adaption SRE Copilot"
-                  placeholder={`Ask Adaption AI (${copilotModel}) about ${inc.incident_code}…`}
-                  value={question}
-                  onChange={(e) => setQuestion(e.target.value)}
-                  maxLength={600}
-                />
-                <button
-                  type="submit"
-                  className="primary"
-                  disabled={asking || !question.trim()}
-                >
-                  <Send size={15} />
-                  {asking ? "Thinking…" : "Ask"}
-                </button>
-              </form>
-            </section>
-          </div>
+            {bundle.historicalKb.length > 0 && (
+              <details className="full-width">
+                <summary>
+                  Raw Knowledge Base Postmortems ({bundle.historicalKb.length})
+                </summary>
+                <div className="stack full-width" style={{ marginTop: 8 }}>
+                  {bundle.historicalKb.slice(0, 5).map((kb) => (
+                    <div className="code full-width" key={kb.id}>
+                      <div className="inline">
+                        <StatusPill text={kb.remediation_action} />
+                        <small className="mono">{kb.resolution_seconds}s MTTR</small>
+                      </div>
+                      <strong>{kb.service_name}: {kb.problem_pattern}</strong>
+                      <p>{kb.root_cause}</p>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+          </section>
 
           <section className="panel content-card">
             <div className="panel-head full-width wrap">

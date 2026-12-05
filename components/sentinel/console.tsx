@@ -18,6 +18,7 @@ import { Terrain } from "@/components/terrain";
 import { AuthGate } from "./auth-gate";
 import { ConnectWebsiteModal } from "./connect-website-modal";
 import { Sidebar, Topbar } from "./shell";
+import { ServerChatWidget } from "./server-chat-widget";
 import { OverviewView, type DashboardPayload } from "./overview-view";
 import { ServicesView } from "./services-view";
 import { IncidentsView } from "./incidents-view";
@@ -137,6 +138,7 @@ export function SentinelConsole({
     } | null;
     strictThresholdUsedMs: number;
   } | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
 
   const notify = useCallback(
     (kind: ToastNotice["kind"], message: string) => {
@@ -700,6 +702,10 @@ export function SentinelConsole({
               navigate("Settings");
             } else {
               setSearchQuery("");
+              if (m === "chat") {
+                setChatOpen((v) => !v);
+                return;
+              }
               if (m === "stress") {
                 openStressModal();
                 return;
@@ -869,6 +875,7 @@ export function SentinelConsole({
                 onRefreshDashboard={() => refreshDashboard()}
                 onNavigate={navigate}
                 onNotify={notify}
+                onOpenChat={() => setChatOpen(true)}
               />
             )}
 
@@ -1439,6 +1446,12 @@ export function SentinelConsole({
           </div>
         </Modal>
       )}
+
+      <ServerChatWidget
+        open={chatOpen}
+        onToggle={setChatOpen}
+        workspaceName={data.workspace.name}
+      />
     </div>
   );
 }

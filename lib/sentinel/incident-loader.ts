@@ -55,13 +55,22 @@ export async function loadIncidentBundle(
   const incidentId = String(incRow.id);
   const serviceId = String(incRow.service_id);
 
+  const detectedMs = new Date(String(incRow.detected_at)).getTime();
+  const resolvedMs = incRow.resolved_at
+    ? new Date(String(incRow.resolved_at)).getTime()
+    : Date.now();
+  const windowStartIso = new Date(detectedMs - 4 * 60_000).toISOString();
+  const windowEndIso = new Date(
+    Math.min(Date.now() + 30_000, Math.max(detectedMs, resolvedMs) + 2 * 60_000),
+  ).toISOString();
+
   const [
     { data: servicesRows },
     { data: depsRows },
     { data: evidenceRows },
     { data: alertRows },
     { data: logRows },
-    { data: metricRows },
+    { data: windowedMetricRows },
     { data: runRows },
     { data: approvalRows },
     { data: auditRows },
@@ -95,8 +104,10 @@ export async function loadIncidentBundle(
       .select("*")
       .eq("workspace_id", workspaceId)
       .eq("service_id", serviceId)
+      .gte("recorded_at", windowStartIso)
+      .lte("recorded_at", windowEndIso)
       .order("recorded_at", { ascending: false })
-      .limit(36),
+      .limit(120),
     supabase
       .from("remediation_runs")
       .select("*")
@@ -156,6 +167,19 @@ export async function loadIncidentBundle(
     return bMatch - aMatch;
   });
 
+  let metricRows = windowedMetricRows ?? [];
+  if (metricRows.length === 0) {
+    const { data: fallbackRows } = await supabase
+      .from("metric_samples")
+      .select("*")
+      .eq("workspace_id", workspaceId)
+      .eq("service_id", serviceId)
+      .lte("recorded_at", windowEndIso)
+      .order("recorded_at", { ascending: false })
+      .limit(36);
+    metricRows = fallbackRows ?? [];
+  }
+
   return {
     incident: {
       ...(incRow as IncidentRecord),
@@ -166,7 +190,7 @@ export async function loadIncidentBundle(
     evidence: (evidenceRows ?? []) as IncidentEvidence[],
     alerts: (alertRows ?? []) as AlertRecord[],
     logs: (logRows ?? []) as LogEntry[],
-    metrics: [...((metricRows ?? []) as MetricSample[])].reverse(),
+    metrics: [...(metricRows as MetricSample[])].reverse(),
     remediationRuns: (runRows ?? []) as RemediationRun[],
     approvals: (approvalRows ?? []) as ApprovalRecord[],
     auditLogs: (auditRows ?? []) as AuditLogEntry[],

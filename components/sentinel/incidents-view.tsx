@@ -15,7 +15,7 @@ import {
   Network,
   Wand2,
 } from "lucide-react";
-import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts";
+import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine } from "recharts";
 import { ChartContainer, ChartTooltipContent } from "@/components/ui/chart";
 import {
   CloudProofPanel,
@@ -196,13 +196,107 @@ export function IncidentsView({
         : null) ??
       bundle.remediationRuns[0] ??
       null;
-    const chartData = bundle.metrics.map((m) => ({
-      time: new Date(m.recorded_at).toISOString().slice(11, 19),
-      Latency: Number(m.latency_ms),
-      CPU: Number(m.cpu_pct),
-      Memory: Number(m.memory_pct),
-      Errors: Number(m.error_rate_pct),
-    }));
+
+    // Identify the exact anomalous metric & threshold that caused this incident
+    const alertMetricNames = new Set(bundle.alerts.map((a) => a.metric_name));
+    const lowerTitle = `${inc.title} ${inc.summary}`.toLowerCase();
+    const focusMetric: "cpu" | "memory" | "errors" | "latency" =
+      alertMetricNames.has("cpu_pct") || lowerTitle.includes("cpu")
+        ? "cpu"
+        : alertMetricNames.has("memory_pct") || lowerTitle.includes("memory")
+          ? "memory"
+          : alertMetricNames.has("error_rate_pct") || lowerTitle.includes("error")
+            ? "errors"
+            : "latency";
+
+    const matchingAlert =
+      bundle.alerts.find((a) =>
+        focusMetric === "cpu"
+          ? a.metric_name === "cpu_pct"
+          : focusMetric === "memory"
+            ? a.metric_name === "memory_pct"
+            : focusMetric === "errors"
+              ? a.metric_name === "error_rate_pct"
+              : a.metric_name === "latency_ms",
+      ) ?? bundle.alerts[0];
+    const limitValue = matchingAlert ? Number(matchingAlert.threshold_value) : null;
+
+    // Group into clean 5-second buckets using peak values during anomalies so mixed probe/push rows don't create noisy zigzags
+    const focusLabel =
+      focusMetric === "cpu"
+        ? "CPU Usage (%)"
+        : focusMetric === "memory"
+          ? "Memory Usage (%)"
+          : focusMetric === "errors"
+            ? "Error Rate (%)"
+            : "Response Speed (ms)";
+
+    const bucketMap = new Map<
+      string,
+      { time: string; value: number; isAnomalous: boolean; count: number; sum: number }
+    >();
+    const rawSamples = bundle.metrics;
+    // Focus tightly around anomalous activity (+/- 4 samples) when there are many noisy normal samples
+    const firstAnomIdx = rawSamples.findIndex((m) => m.is_anomalous);
+    const lastAnomIdx = rawSamples.reduce(
+      (acc, m, idx) => (m.is_anomalous ? idx : acc),
+      -1,
+    );
+    const scopedSamples =
+      firstAnomIdx >= 0
+        ? rawSamples.slice(
+            Math.max(0, firstAnomIdx - 3),
+            Math.min(rawSamples.length, lastAnomIdx + 5),
+          )
+        : rawSamples.slice(-16);
+
+    for (const m of scopedSamples) {
+      const val =
+        focusMetric === "cpu"
+          ? Number(m.cpu_pct)
+          : focusMetric === "memory"
+            ? Number(m.memory_pct)
+            : focusMetric === "errors"
+              ? Number(m.error_rate_pct)
+              : Number(m.latency_ms);
+      // Skip unrelated 0ms push rows on latency view or 0% probe-only rows on CPU/Memory view
+      if (focusMetric === "latency" && m.source === "telemetry_api" && val <= 5) {
+        continue;
+      }
+      if ((focusMetric === "cpu" || focusMetric === "memory") && m.source === "probe" && val === 0) {
+        continue;
+      }
+
+      const dt = new Date(m.recorded_at);
+      dt.setUTCMilliseconds(0);
+      dt.setUTCSeconds(Math.floor(dt.getUTCSeconds() / 5) * 5);
+      const bucketKey = dt.toISOString();
+      const timeLabel = dt.toISOString().slice(11, 19);
+      const cur = bucketMap.get(bucketKey);
+      if (!cur) {
+        bucketMap.set(bucketKey, {
+          time: timeLabel,
+          value: val,
+          isAnomalous: Boolean(m.is_anomalous),
+          count: 1,
+          sum: val,
+        });
+      } else {
+        cur.count += 1;
+        cur.sum += val;
+        if (m.is_anomalous || val > cur.value) {
+          cur.isAnomalous = cur.isAnomalous || Boolean(m.is_anomalous);
+          cur.value = Math.max(cur.value, val);
+        }
+      }
+    }
+
+    const chartData = Array.from(bucketMap.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([, b]) => ({
+        time: `${b.time} UTC`,
+        Value: b.isAnomalous ? Number(b.value.toFixed(1)) : Number((b.sum / b.count).toFixed(1)),
+      }));
 
     return (
       <div className="stack">
@@ -371,17 +465,26 @@ export function IncidentsView({
           </section>
         </div>
 
-        {/* 6. Related Metrics & Charts */}
+        {/* 6. Focused Anomaly Telemetry Window */}
         <section className="panel content-card">
           <div className="panel-head full-width wrap">
-            <h3>6. Related Service Telemetry Trajectory</h3>
+            <div>
+              <h3>6. Anomaly Window — {focusLabel}</h3>
+              <small className="muted">
+                Shows only the affected metric around when {inc.incident_code} happened (
+                {formatUtcTime(inc.detected_at)} UTC)
+                {limitValue !== null ? ` · Alert limit: ${limitValue}` : ""}
+              </small>
+            </div>
             <div className="legend">
               <span>
-                <i style={{ background: "var(--chart-1)" }} /> Response Speed (ms)
+                <i style={{ background: "var(--chart-1)" }} /> {focusLabel}
               </span>
-              <span>
-                <i style={{ background: "var(--chart-2)" }} /> CPU (%)
-              </span>
+              {limitValue !== null && (
+                <span>
+                  <i style={{ background: "var(--red)" }} /> Alert Limit ({limitValue})
+                </span>
+              )}
             </div>
           </div>
           {chartData.length > 0 ? (
@@ -389,37 +492,43 @@ export function IncidentsView({
               className="main-chart"
               initialDimension={{ width: 640, height: 220 }}
               config={{
-                Latency: { label: "Latency (ms)", color: "var(--chart-1)" },
-                CPU: { label: "CPU (%)", color: "var(--chart-2)" },
+                Value: { label: focusLabel, color: "var(--chart-1)" },
               }}
             >
-              <AreaChart data={chartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+              <AreaChart data={chartData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
                 <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
-                <XAxis dataKey="time" minTickGap={24} tickLine={false} axisLine={false} />
-                <YAxis tickLine={false} axisLine={false} domain={[0, "auto"]} />
+                <XAxis dataKey="time" minTickGap={28} tickLine={false} axisLine={false} />
+                <YAxis
+                  tickLine={false}
+                  axisLine={false}
+                  domain={
+                    focusMetric === "cpu" || focusMetric === "memory"
+                      ? [0, 100]
+                      : [0, "auto"]
+                  }
+                />
                 <Tooltip content={<ChartTooltipContent />} />
+                {limitValue !== null && (
+                  <ReferenceLine
+                    y={limitValue}
+                    stroke="var(--red)"
+                    strokeDasharray="4 4"
+                    strokeWidth={1.5}
+                  />
+                )}
                 <Area
                   type="monotone"
-                  dataKey="Latency"
+                  dataKey="Value"
                   stroke="var(--chart-1)"
                   fill="var(--chart-1)"
-                  fillOpacity={0.16}
-                  strokeWidth={2}
-                  isAnimationActive={false}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="CPU"
-                  stroke="var(--chart-2)"
-                  fill="var(--chart-2)"
-                  fillOpacity={0.14}
+                  fillOpacity={0.2}
                   strokeWidth={2}
                   isAnimationActive={false}
                 />
               </AreaChart>
             </ChartContainer>
           ) : (
-            <p className="empty">No telemetry samples recorded for this service yet.</p>
+            <p className="empty">No anomaly samples found in this incident window.</p>
           )}
         </section>
 
