@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getWorkspaceSession } from "@/lib/supabase/server";
 import { loadIncidentBundle } from "@/lib/sentinel/incident-loader";
+import { sanitizeBundleForClient } from "@/lib/sentinel/cloud-control";
 import { investigateIncidentWithGemini } from "@/lib/sentinel/ai-investigator";
 import {
   evaluateBundleWithAdaption,
@@ -185,6 +186,6 @@ export async function POST(
   return NextResponse.json({
     ok: true,
     investigation,
-    bundle: updated,
+    bundle: updated ? sanitizeBundleForClient(updated) : null,
   });
 }

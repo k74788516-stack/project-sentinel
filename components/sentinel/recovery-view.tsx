@@ -13,7 +13,13 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { ACTION_REGISTRY } from "@/lib/sentinel/remediation-registry";
-import { StatusPill, formatUtcTime, type SentinelPage } from "./ui-helpers";
+import {
+  CloudProofPanel,
+  SmartStrategyPanel,
+  StatusPill,
+  formatUtcTime,
+  type SentinelPage,
+} from "./ui-helpers";
 import type { DashboardPayload } from "./overview-view";
 import type { IncidentRecord, RemediationActionId } from "@/lib/sentinel/types";
 
@@ -196,9 +202,16 @@ export function RecoveryView({
             </div>
           ) : (
             <div className="stack full-width">
+              <SmartStrategyPanel
+                strategy={incident.ai_raw_report?.smart_remediation_strategy}
+              />
+              <CloudProofPanel
+                proof={incident.ai_raw_report?.last_execution_proof}
+              />
+
               <div className="info-grid">
                 <div>
-                  <small>Proposed Allowlisted Action</small>
+                  <small>Execution Guardrail Category</small>
                   <b className="mono">{activeRun.action_id}</b>
                 </div>
                 <div>
@@ -232,7 +245,7 @@ export function RecoveryView({
                 <div className="stack full-width approval-box">
                   <div className="inline">
                     <label className="field" style={{ flex: 1, minWidth: 220 }}>
-                      Allowlisted Action (override if desired)
+                      Execution Guardrail Action (Server Safety Allowlist)
                       <select
                         value={actionOverride || activeRun.action_id}
                         onChange={(e) => setActionOverride(e.target.value)}

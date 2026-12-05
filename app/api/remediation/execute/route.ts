@@ -5,10 +5,16 @@ import {
   applyControlledRemediationEffect,
   validateActionAllowlist,
 } from "@/lib/sentinel/remediation-registry";
-import { validateSafeExternalHttpsUrl } from "@/lib/sentinel/ssrf-guard";
+import { executeRealCloudRemediation } from "@/lib/sentinel/cloud-control";
 import { checkRateLimit } from "@/lib/sentinel/rate-limit";
 import { isValidUuid, safeErrorResponse } from "@/lib/sentinel/security";
-import type { MonitoredService, RemediationActionId } from "@/lib/sentinel/types";
+import type {
+  IncidentAiRawReport,
+  MonitoredService,
+  RemediationActionId,
+} from "@/lib/sentinel/types";
+
+export const maxDuration = 60;
 
 const ExecuteSchema = z.object({
   remediationRunId: z.string().uuid(),
@@ -124,72 +130,70 @@ export async function POST(req: NextRequest) {
     run.action_id as RemediationActionId,
   );
 
-  // If external customer service has an SSRF-validated Recovery Webhook / Vercel Deploy Hook, dispatch it!
-  let webhookReport: {
-    dispatched: boolean;
-    httpStatus?: number;
-    error?: string;
-  } = { dispatched: false };
+  const { data: incidentRow } = await supabase
+    .from("incidents")
+    .select("ai_raw_report")
+    .eq("id", run.incident_id)
+    .maybeSingle();
 
-  let effectiveSummary = actionSummary;
+  const existingRawReport = (incidentRow?.ai_raw_report ?? null) as IncidentAiRawReport | null;
 
-  if (service.recovery_webhook_url) {
-    const hookCheck = await validateSafeExternalHttpsUrl(
-      service.recovery_webhook_url,
-    );
-    if (hookCheck.valid) {
-      try {
-        const hookRes = await fetch(hookCheck.url.toString(), {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "User-Agent": "ProjectSentinel-RemediationRunner/1.0",
-            "X-Sentinel-Event": "remediation.execute",
-            "X-Sentinel-Action": run.action_id,
-            "X-Sentinel-Incident": run.incident_id,
-          },
-          body: JSON.stringify({
-            source: "project-sentinel",
-            event: "remediation.execute",
-            action_id: run.action_id,
-            incident_id: run.incident_id,
-            remediation_run_id: run.id,
-            service_slug: service.slug,
-            service_name: service.name,
-            approved_by: member.email,
-            timestamp: new Date().toISOString(),
-          }),
-          signal: AbortSignal.timeout(7000),
-        });
-        await hookRes.body?.cancel().catch(() => {});
-        webhookReport = { dispatched: true, httpStatus: hookRes.status };
-        effectiveSummary = `${actionSummary} Dispatched recovery webhook (HTTP ${hookRes.status}).`;
-      } catch (err) {
-        webhookReport = {
-          dispatched: true,
-          error: err instanceof Error ? err.message : "Webhook timeout",
-        };
-        effectiveSummary = `${actionSummary} Webhook dispatch encountered error (${webhookReport.error}).`;
-      }
-    }
-  }
+  const cloudProof = await executeRealCloudRemediation({
+    service,
+    actionId: run.action_id as RemediationActionId,
+    incidentId: String(run.incident_id),
+    remediationRunId: String(run.id),
+    approvedByEmail: member.email,
+    smartStrategy: existingRawReport?.smart_remediation_strategy ?? null,
+  });
 
-  // For external probe-only services, preserve real runtime flag (do not overwrite CPU/mem with synthetic values)
+  const effectiveSummary = cloudProof.real_changes_applied
+    ? `${actionSummary} Cloud Action: ${cloudProof.summary}.`
+    : cloudProof.warmup_action
+      ? `${actionSummary} (${cloudProof.summary})`
+      : actionSummary;
+
+  // Preserve real telemetry metadata while clearing persistent fault on rollback/internal
   const isExternalOnly =
     service.telemetry_mode === "external_probe" &&
     !service.metadata?.runtime_telemetry;
 
+  const baseMeta = {
+    ...service.metadata,
+    ...(run.action_id === "rollback_release" || !isExternalOnly
+      ? { persistent_fault: false }
+      : {}),
+  };
+
   const finalPatch = isExternalOnly
     ? {
         status: "recovering" as const,
+        metadata: baseMeta,
         last_checked_at: new Date().toISOString(),
       }
-    : patch;
+    : {
+        ...patch,
+        metadata: {
+          ...baseMeta,
+          ...(patch.metadata ?? {}),
+        },
+      };
 
   await supabase
     .from("monitored_services")
     .update(finalPatch)
     .eq("id", service.id);
+
+  if (existingRawReport) {
+    const updatedRaw: IncidentAiRawReport = {
+      ...existingRawReport,
+      last_execution_proof: cloudProof,
+    };
+    await supabase
+      .from("incidents")
+      .update({ ai_raw_report: updatedRaw })
+      .eq("id", run.incident_id);
+  }
 
   const nowIso = new Date().toISOString();
 
@@ -204,7 +208,7 @@ export async function POST(req: NextRequest) {
     metadata: {
       action_id: run.action_id,
       actor: member.display_name,
-      webhook: webhookReport,
+      cloud_proof: cloudProof,
     },
     logged_at: nowIso,
   });
@@ -232,7 +236,7 @@ export async function POST(req: NextRequest) {
     summary: effectiveSummary,
     details: {
       action_id: run.action_id,
-      webhook: webhookReport,
+      cloud_proof: cloudProof,
       before_metrics: {
         latency_ms: service.latency_ms,
         cpu_pct: service.cpu_pct,
@@ -247,7 +251,7 @@ export async function POST(req: NextRequest) {
     remediation_run_id: run.id,
     action_id: run.action_id,
     summary: effectiveSummary,
-    webhook: webhookReport,
+    cloud_proof: cloudProof,
     next_step: "verify",
   });
 }

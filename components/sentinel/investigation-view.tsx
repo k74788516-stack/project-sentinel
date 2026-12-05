@@ -11,7 +11,13 @@ import {
   BookOpen,
   CheckCircle2,
 } from "lucide-react";
-import { StatusPill, formatUtcTime, type SentinelPage } from "./ui-helpers";
+import {
+  CloudProofPanel,
+  SmartStrategyPanel,
+  StatusPill,
+  formatUtcTime,
+  type SentinelPage,
+} from "./ui-helpers";
 import type { IncidentBundle } from "@/lib/sentinel/incident-loader";
 import type { IncidentRecord } from "@/lib/sentinel/types";
 import {
@@ -432,12 +438,15 @@ export function InvestigationView({
                     </div>
                   )}
 
+                  <SmartStrategyPanel strategy={report?.smart_remediation_strategy} />
+                  <CloudProofPanel proof={report?.last_execution_proof} />
+
                   {report?.recommended_action && (
                     <div className="code">
                       <div className="inline">
                         <ShieldCheck size={14} className="green" />
                         <strong>
-                          Allowlisted Recommendation:{" "}
+                          Server Execution Guardrail Action:{" "}
                           {report.recommended_action.action_id}
                         </strong>
                       </div>

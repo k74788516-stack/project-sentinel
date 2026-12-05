@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getWorkspaceSession } from "@/lib/supabase/server";
 import { loadIncidentBundle } from "@/lib/sentinel/incident-loader";
+import { sanitizeBundleForClient } from "@/lib/sentinel/cloud-control";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 
 export async function GET(
@@ -23,5 +24,5 @@ export async function GET(
     return safeErrorResponse(404, "Incident not found.", "NOT_FOUND");
   }
 
-  return NextResponse.json(bundle);
+  return NextResponse.json(sanitizeBundleForClient(bundle));
 }

@@ -64,6 +64,10 @@ export function ServicesView({
   const [deleting, setDeleting] = useState(false);
   const [webhookInput, setWebhookInput] = useState("");
   const [savingWebhook, setSavingWebhook] = useState(false);
+  const [vercelProjectId, setVercelProjectId] = useState("");
+  const [vercelTeamId, setVercelTeamId] = useState("");
+  const [vercelToken, setVercelToken] = useState("");
+  const [savingCloud, setSavingCloud] = useState(false);
 
   async function loadDetail(id: string) {
     if (!id) {
@@ -77,6 +81,9 @@ export function ServicesView({
         const payload = (await res.json()) as ServiceDetailPayload;
         setDetail(payload);
         setWebhookInput(payload.service.recovery_webhook_url || "");
+        setVercelProjectId(String(payload.service.metadata?.vercel_project_id || ""));
+        setVercelTeamId(String(payload.service.metadata?.vercel_team_id || ""));
+        setVercelToken("");
       } else {
         setDetail(null);
       }
@@ -96,6 +103,9 @@ export function ServicesView({
           if (active) {
             setDetail(payload);
             setWebhookInput(payload.service.recovery_webhook_url || "");
+            setVercelProjectId(String(payload.service.metadata?.vercel_project_id || ""));
+            setVercelTeamId(String(payload.service.metadata?.vercel_team_id || ""));
+            setVercelToken("");
           }
         }
       } finally {
@@ -159,6 +169,42 @@ export function ServicesView({
       await onRefreshDashboard();
     } finally {
       setSavingWebhook(false);
+    }
+  }
+
+  async function saveCloudControl(clearToken = false) {
+    if (!detail) return;
+    setSavingCloud(true);
+    try {
+      const res = await fetch(`/api/services/${detail.service.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          vercelProjectId: vercelProjectId.trim(),
+          vercelTeamId: vercelTeamId.trim(),
+          ...(clearToken
+            ? { clearVercelToken: true }
+            : vercelToken.trim()
+              ? { vercelToken: vercelToken.trim() }
+              : {}),
+        }),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        onNotify("error", json.error || "Failed to save Vercel Cloud Control.");
+        return;
+      }
+      setVercelToken("");
+      onNotify(
+        "success",
+        clearToken
+          ? "Cleared encrypted Vercel Cloud Control token."
+          : "Vercel Cloud Control linked (encrypted server-side). Auto-Fix can now redeploy & roll back live builds.",
+      );
+      await loadDetail(detail.service.id);
+      await onRefreshDashboard();
+    } finally {
+      setSavingCloud(false);
     }
   }
 
@@ -427,6 +473,52 @@ export function ServicesView({
                       onClick={() => void saveWebhook()}
                     >
                       {savingWebhook ? "Saving…" : "Save Hook"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="code stack">
+                  <div className="panel-head full-width wrap">
+                    <small className="muted">
+                      Vercel Cloud Control (real live redeploy, scale warmup &amp; instant rollback):
+                    </small>
+                    <StatusPill
+                      text={
+                        detail.service.metadata?.vercel_configured ? "passed" : "pending"
+                      }
+                    />
+                  </div>
+                  <div className="two-col full-width">
+                    <input
+                      placeholder="Vercel Project ID (prj_...)"
+                      value={vercelProjectId}
+                      onChange={(e) => setVercelProjectId(e.target.value)}
+                    />
+                    <input
+                      placeholder="Vercel Team ID (optional team_...)"
+                      value={vercelTeamId}
+                      onChange={(e) => setVercelTeamId(e.target.value)}
+                    />
+                  </div>
+                  <div className="inline full-width">
+                    <input
+                      type="password"
+                      style={{ flex: 1, minWidth: 200 }}
+                      placeholder={
+                        detail.service.metadata?.vercel_token_hint
+                          ? `Encrypted token saved (${String(detail.service.metadata.vercel_token_hint)}) — paste to rotate`
+                          : "Paste Vercel Access Token (encrypted AES-256-GCM on server)"
+                      }
+                      value={vercelToken}
+                      onChange={(e) => setVercelToken(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={savingCloud}
+                      onClick={() => void saveCloudControl(false)}
+                    >
+                      {savingCloud ? "Saving…" : "Link Vercel"}
                     </button>
                   </div>
                 </div>

@@ -371,10 +371,19 @@ export function SentinelConsole({
             };
             if (json.processed > 0) {
               const resolved = json.results.filter((r) => r.passed);
+              const exhausted = json.results.filter(
+                (r: { passed: boolean; exhaustedRetries?: boolean }) =>
+                  !r.passed && r.exhaustedRetries,
+              );
               if (resolved.length > 0) {
                 notify(
                   "success",
                   `Autonomous 30s Self-Heal resolved ${resolved.map((r) => `${r.incidentCode} (${r.actionId})`).join(", ")}.`,
+                );
+              } else if (exhausted.length > 0) {
+                notify(
+                  "info",
+                  `Stopped automatic retries on ${exhausted.map((r) => r.incidentCode).join(", ")} after 2 failed verifications — inspect Recovery Center.`,
                 );
               }
               await refreshDashboard();
@@ -434,13 +443,17 @@ export function SentinelConsole({
   async function runFaultInjection(e: React.FormEvent) {
     e.preventDefault();
     setInjecting(true);
+    const activeSlug =
+      data?.services.find((s) => s.slug === targetServiceSlug)?.slug ??
+      data?.services[0]?.slug ??
+      targetServiceSlug;
     try {
       const res = await fetch("/api/telemetry/fault-inject", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           scenarioId,
-          serviceSlug: targetServiceSlug,
+          serviceSlug: activeSlug,
           persistentFault,
         }),
       });
@@ -559,6 +572,12 @@ export function SentinelConsole({
               navigate("Settings");
             } else {
               setSearchQuery("");
+              if (m === "inject") {
+                const defaultSlug = FAULT_SCENARIOS[scenarioId].defaultServiceSlug;
+                const validDefault = data.services.find((s) => s.slug === defaultSlug)?.slug;
+                const currentValid = data.services.find((s) => s.slug === targetServiceSlug)?.slug;
+                setTargetServiceSlug(currentValid || validDefault || data.services[0]?.slug || "");
+              }
               setModal(m as "search" | "notifications" | "inject");
             }
           }}
@@ -797,7 +816,12 @@ export function SentinelConsole({
                 onChange={(e) => {
                   const id = e.target.value as FaultScenarioId;
                   setScenarioId(id);
-                  setTargetServiceSlug(FAULT_SCENARIOS[id].defaultServiceSlug);
+                  const candidate = FAULT_SCENARIOS[id].defaultServiceSlug;
+                  if (data.services.some((s) => s.slug === candidate)) {
+                    setTargetServiceSlug(candidate);
+                  } else if (!data.services.some((s) => s.slug === targetServiceSlug)) {
+                    setTargetServiceSlug(data.services[0]?.slug ?? "");
+                  }
                 }}
               >
                 {(Object.keys(FAULT_SCENARIOS) as FaultScenarioId[]).map((k) => (
@@ -815,7 +839,11 @@ export function SentinelConsole({
             <label className="field">
               Target Microservice
               <select
-                value={targetServiceSlug}
+                value={
+                  data.services.some((s) => s.slug === targetServiceSlug)
+                    ? targetServiceSlug
+                    : (data.services[0]?.slug ?? "")
+                }
                 onChange={(e) => setTargetServiceSlug(e.target.value)}
               >
                 {data.services.map((s) => (

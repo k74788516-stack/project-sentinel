@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getWorkspaceSession } from "@/lib/supabase/server";
 import { safeErrorResponse } from "@/lib/sentinel/security";
+import { sanitizeServiceForClient } from "@/lib/sentinel/cloud-control";
 import type {
   AlertRecord,
   AuditLogEntry,
@@ -80,7 +81,9 @@ export async function GET(req: NextRequest) {
       .eq("workspace_id", workspace.id),
   ]);
 
-  const serviceList = (services ?? []) as MonitoredService[];
+  const serviceList = ((services ?? []) as MonitoredService[]).map(
+    sanitizeServiceForClient,
+  );
   const serviceNameMap = new Map(serviceList.map((s) => [s.id, s.name]));
 
   const incidentList = ((incidents ?? []) as IncidentRecord[]).map((inc) => ({

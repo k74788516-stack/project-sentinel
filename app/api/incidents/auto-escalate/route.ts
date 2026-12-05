@@ -5,21 +5,29 @@ import { checkRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 
 export const AUTONOMOUS_ESCALATION_DELAY_MS = 30_000;
+export const MAX_AUTONOMOUS_ATTEMPTS = 2;
+export const maxDuration = 60;
 
 export function filterEligibleEscalationIncidents(params: {
   incidents: Array<{ id: string; status: string; detected_at: string }>;
   rejectedIncidentIds: Set<string>;
+  failedAttemptsByIncident?: Map<string, number>;
+  maxFailedAttempts?: number;
   nowMs?: number;
   delayMs?: number;
 }): Array<{ id: string; status: string; detected_at: string }> {
   const nowMs = params.nowMs ?? Date.now();
   const delayMs = params.delayMs ?? AUTONOMOUS_ESCALATION_DELAY_MS;
+  const maxFailedAttempts = params.maxFailedAttempts ?? MAX_AUTONOMOUS_ATTEMPTS;
 
   return params.incidents.filter((inc) => {
     if (!["DETECTED", "INVESTIGATING", "AWAITING_APPROVAL"].includes(inc.status)) {
       return false;
     }
     if (params.rejectedIncidentIds.has(inc.id)) {
+      return false;
+    }
+    if ((params.failedAttemptsByIncident?.get(inc.id) ?? 0) >= maxFailedAttempts) {
       return false;
     }
     const detectedMs = new Date(inc.detected_at).getTime();
@@ -65,24 +73,30 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, enabled: true, processed: 0, results: [] });
   }
 
-  // Respect explicit human veto: skip any incident where an operator rejected a plan
-  const { data: rejectedRuns } = await supabase
+  // Respect explicit human veto & cap max failed attempts so auto-heal never loops infinitely
+  const { data: runRows } = await supabase
     .from("remediation_runs")
-    .select("incident_id")
+    .select("incident_id, approval_status, execution_status, verification_status")
     .eq("workspace_id", workspace.id)
-    .eq("approval_status", "rejected")
     .in(
       "incident_id",
       openRows.map((r) => r.id),
     );
 
-  const rejectedSet = new Set(
-    (rejectedRuns ?? []).map((r) => String(r.incident_id)),
-  );
+  const rejectedSet = new Set<string>();
+  const failedAttemptsMap = new Map<string, number>();
+  for (const r of runRows ?? []) {
+    const incId = String(r.incident_id);
+    if (r.approval_status === "rejected") rejectedSet.add(incId);
+    if (r.verification_status === "failed" || r.execution_status === "failed") {
+      failedAttemptsMap.set(incId, (failedAttemptsMap.get(incId) ?? 0) + 1);
+    }
+  }
 
   const eligible = filterEligibleEscalationIncidents({
     incidents: openRows as Array<{ id: string; status: string; detected_at: string }>,
     rejectedIncidentIds: rejectedSet,
+    failedAttemptsByIncident: failedAttemptsMap,
   }).slice(0, 3);
 
   const results: AutoFixResult[] = [];

@@ -6,16 +6,14 @@ import {
 } from "./adaption-evaluator";
 import type { AnomalyThresholds } from "./anomaly-engine";
 import { loadIncidentBundle } from "./incident-loader";
+import { ACTION_REGISTRY, applyControlledRemediationEffect, validateActionAllowlist } from "./remediation-registry";
 import {
-  ACTION_REGISTRY,
-  applyControlledRemediationEffect,
-  validateActionAllowlist,
-} from "./remediation-registry";
-import {
-  executeSafeHttpsProbe,
-  validateSafeExternalHttpsUrl,
-} from "./ssrf-guard";
+  executeRealCloudRemediation,
+  verifyExternalServiceRecovery,
+} from "./cloud-control";
+import { MAX_AUTONOMOUS_ATTEMPTS } from "@/app/api/incidents/auto-escalate/route";
 import type {
+  CloudExecutionProof,
   IncidentAiRawReport,
   MonitoredService,
   RemediationActionId,
@@ -27,12 +25,14 @@ export interface AutoFixResult {
   ok: boolean;
   alreadyResolved?: boolean;
   passed: boolean;
+  exhaustedRetries?: boolean;
   incidentId: string;
   incidentCode: string;
   actionId: RemediationActionId;
   aiModel: string | null;
   mttrSeconds?: number;
   summary: string;
+  cloudProof?: CloudExecutionProof | null;
   alternativeActionId?: RemediationActionId | null;
 }
 
@@ -225,8 +225,9 @@ export async function runAutoFixWorkflow(params: {
     });
   }
 
-  // Step 3: Controlled Idempotent Execution
+  // Step 3: Controlled Idempotent Execution (Real Vercel Cloud / Webhook / Warmup)
   let currentService: MonitoredService = bundle.service;
+  let cloudProof: CloudExecutionProof | null = null;
   if (activeRun.execution_status === "pending") {
     const { data: claimed } = await supabase
       .from("remediation_runs")
@@ -256,48 +257,45 @@ export async function runAutoFixWorkflow(params: {
         actionId,
       );
 
-      let effectiveSummary = actionSummary;
-      if (currentService.recovery_webhook_url) {
-        const hookCheck = await validateSafeExternalHttpsUrl(
-          currentService.recovery_webhook_url,
-        );
-        if (hookCheck.valid) {
-          try {
-            const hookRes = await fetch(hookCheck.url.toString(), {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "User-Agent": "ProjectSentinel-RemediationRunner/1.0",
-                "X-Sentinel-Event": "remediation.execute",
-                "X-Sentinel-Action": actionId,
-                "X-Sentinel-Incident": bundle.incident.id,
-              },
-              body: JSON.stringify({
-                source: "project-sentinel",
-                event: "remediation.execute",
-                action_id: actionId,
-                incident_id: bundle.incident.id,
-                service_slug: currentService.slug,
-                approved_by: member.email,
-                timestamp: new Date().toISOString(),
-              }),
-              signal: AbortSignal.timeout(7000),
-            });
-            await hookRes.body?.cancel().catch(() => {});
-            effectiveSummary = `${actionSummary} Dispatched recovery webhook (HTTP ${hookRes.status}).`;
-          } catch (err) {
-            effectiveSummary = `${actionSummary} Webhook warning: ${err instanceof Error ? err.message : "timeout"}.`;
-          }
-        }
-      }
+      cloudProof = await executeRealCloudRemediation({
+        service: currentService,
+        actionId,
+        incidentId: bundle.incident.id,
+        remediationRunId: activeRun.id,
+        approvedByEmail: member.email,
+        smartStrategy: bundle.incident.ai_raw_report?.smart_remediation_strategy ?? null,
+      });
+
+      const effectiveSummary = cloudProof.real_changes_applied
+        ? `${actionSummary} Cloud Action: ${cloudProof.summary}.`
+        : cloudProof.warmup_action
+          ? `${actionSummary} (${cloudProof.summary})`
+          : actionSummary;
 
       const isExternalOnly =
         currentService.telemetry_mode === "external_probe" &&
         !currentService.metadata?.runtime_telemetry;
 
+      const baseMeta = {
+        ...currentService.metadata,
+        ...(actionId === "rollback_release" || !isExternalOnly
+          ? { persistent_fault: false }
+          : {}),
+      };
+
       const finalPatch = isExternalOnly
-        ? { status: "recovering" as const, last_checked_at: new Date().toISOString() }
-        : patch;
+        ? {
+            status: "recovering" as const,
+            metadata: baseMeta,
+            last_checked_at: new Date().toISOString(),
+          }
+        : {
+            ...patch,
+            metadata: {
+              ...baseMeta,
+              ...(patch.metadata ?? {}),
+            },
+          };
 
       await supabase
         .from("monitored_services")
@@ -307,6 +305,17 @@ export async function runAutoFixWorkflow(params: {
       currentService = { ...currentService, ...finalPatch };
       const execIso = new Date().toISOString();
 
+      if (bundle.incident.ai_raw_report) {
+        const updatedRaw: IncidentAiRawReport = {
+          ...bundle.incident.ai_raw_report,
+          last_execution_proof: cloudProof,
+        };
+        await supabase
+          .from("incidents")
+          .update({ ai_raw_report: updatedRaw })
+          .eq("id", bundle.incident.id);
+      }
+
       await supabase.from("log_entries").insert({
         workspace_id: workspace.id,
         service_id: currentService.id,
@@ -315,6 +324,7 @@ export async function runAutoFixWorkflow(params: {
         message: effectiveSummary,
         request_id: `autofix-${Date.now().toString(36)}`,
         trace_id: `tr-af-${activeRun.id.slice(0, 8)}`,
+        metadata: { cloud_proof: cloudProof },
         logged_at: execIso,
       });
 
@@ -336,7 +346,7 @@ export async function runAutoFixWorkflow(params: {
         actor_name: member.display_name,
         event_type: "REMEDIATION_EXECUTED",
         summary: effectiveSummary,
-        details: { action_id: actionId, mode: "auto_fix" },
+        details: { action_id: actionId, mode: "auto_fix", cloud_proof: cloudProof },
       });
     }
   }
@@ -353,54 +363,15 @@ export async function runAutoFixWorkflow(params: {
   let lastHttpStatus: number | null = null;
 
   if (currentService.endpoint_url?.startsWith("https://")) {
-    const checks = [];
-    let consecutiveHealthy = 0;
-
-    for (let i = 1; i <= 3; i++) {
-      const probe = await executeSafeHttpsProbe(currentService.endpoint_url);
-      lastHttpStatus = probe.httpStatus;
-      const errRate = probe.ok ? 0 : 100;
-      const failures: string[] = [];
-      if (!probe.ok) {
-        failures.push(probe.errorMessage || `HTTP ${probe.httpStatus}`);
-      }
-      if (probe.latencyMs >= thresholds.latencyWarningMs) {
-        failures.push(`latency ${probe.latencyMs}ms >= ${thresholds.latencyWarningMs}ms`);
-      }
-      const healthy = failures.length === 0;
-      if (healthy) consecutiveHealthy += 1;
-      else consecutiveHealthy = 0;
-
-      checks.push({
-        sample: i,
-        healthy,
-        latency_ms: probe.latencyMs,
-        cpu_pct: Number(currentService.cpu_pct),
-        memory_pct: Number(currentService.memory_pct),
-        error_rate_pct: errRate,
-        ...(failures.length ? { reason: failures.join("; ") } : {}),
-      });
-      if (i < 3) await new Promise((r) => setTimeout(r, 200));
-    }
-
-    const passed = consecutiveHealthy === 3;
-    const last = checks[checks.length - 1];
-    outcome = {
-      passed,
-      consecutiveHealthyCount: consecutiveHealthy,
-      checks,
-      afterMetrics: {
-        latency_ms: last.latency_ms,
-        cpu_pct: last.cpu_pct,
-        memory_pct: last.memory_pct,
-        error_rate_pct: last.error_rate_pct,
-        availability: passed ? 100 : Number(currentService.availability),
-      },
-      summary: passed
-        ? `Live HTTPS verification passed: 3/3 probes healthy (${last.latency_ms}ms) for ${currentService.endpoint_url}.`
-        : `Live HTTPS verification failed (${consecutiveHealthy}/3 healthy): ${checks.find((c) => !c.healthy)?.reason ?? "threshold exceeded"}.`,
-      alternativeActionId: passed ? null : ACTION_REGISTRY[actionId].alternative_fallback,
-    };
+    const ext = await verifyExternalServiceRecovery({
+      service: currentService,
+      actionId,
+      incidentTitle: bundle.incident.title,
+      thresholds,
+      cloudProof,
+    });
+    outcome = ext.outcome;
+    lastHttpStatus = ext.lastHttpStatus;
   } else {
     let liveProbeLatencyMs: number | null = null;
     let liveProbeOk: boolean | null = null;
@@ -527,14 +498,52 @@ export async function runAutoFixWorkflow(params: {
       aiModel,
       mttrSeconds,
       summary: outcome.summary,
+      cloudProof,
     };
   }
 
-  // Verification failed -> stage alternative action
+  // Verification failed -> check retry cap so auto-heal never loops infinitely
+  const priorFailures = bundle.remediationRuns.filter(
+    (r) => r.verification_status === "failed",
+  ).length;
+  const totalFailures = priorFailures + 1;
+
   await supabase
     .from("monitored_services")
     .update({ status: "degraded", last_checked_at: nowIso })
     .eq("id", currentService.id);
+
+  if (totalFailures >= MAX_AUTONOMOUS_ATTEMPTS) {
+    const escalationNote = `${outcome.summary} Stopped automatic retries after ${totalFailures} attempts to avoid a loop — operator review or SLO tuning recommended.`;
+    await supabase
+      .from("incidents")
+      .update({ status: "FAILED", resolution_summary: escalationNote })
+      .eq("id", bundle.incident.id);
+
+    await supabase.from("audit_logs").insert({
+      workspace_id: workspace.id,
+      incident_id: bundle.incident.id,
+      remediation_run_id: activeRun.id,
+      actor_id: member.user_id,
+      actor_name: member.display_name,
+      event_type: "RECOVERY_ESCALATED_TO_OPERATOR",
+      summary: escalationNote,
+      details: { attempts: totalFailures, outcome_summary: outcome.summary },
+    });
+
+    return {
+      ok: true,
+      passed: false,
+      exhaustedRetries: true,
+      incidentId: bundle.incident.id,
+      incidentCode: bundle.incident.incident_code,
+      actionId,
+      aiModel,
+      summary: escalationNote,
+      cloudProof,
+      alternativeActionId: null,
+    };
+  }
 
   await supabase
     .from("incidents")
@@ -577,11 +586,13 @@ export async function runAutoFixWorkflow(params: {
   return {
     ok: true,
     passed: false,
+    exhaustedRetries: false,
     incidentId: bundle.incident.id,
     incidentCode: bundle.incident.incident_code,
     actionId,
     aiModel,
     summary: outcome.summary,
+    cloudProof,
     alternativeActionId: altId,
   };
 }

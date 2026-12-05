@@ -90,6 +90,95 @@ export function buildFallbackInvestigation(
     });
   }
 
+  const isExternal = Boolean(ctx.service.endpoint_url?.startsWith("https://"));
+  const strategyByAction: Record<
+    RemediationActionId,
+    NonNullable<AIInvestigationOutput["smart_remediation_strategy"]>
+  > = {
+    recycle_connection_pool: {
+      diagnosis_category: "Database Connection Pool Saturation",
+      strategy_title: `Flush Stale DB Connections & Re-Warm ${ctx.service.name}`,
+      why_this_fits_issue:
+        "Telemetry shows elevated query queue latency and pool contention. Simply restarting pods blindly drops active requests, whereas recycling idle DB sockets clears leaked connections immediately.",
+      automated_steps: [
+        "Flush exhausted connection pool slots and re-bind database client pools",
+        isExternal
+          ? "Trigger controlled serverless container refresh + HTTP health pre-warm"
+          : "Verify PgBouncer / pool saturation drops below 60% capacity",
+      ],
+      application_level_fix:
+        "Bound max pool size, set statement/idle timeouts on Supabase/Postgres clients, and cache read-only /api/health checks.",
+      safeguard_mechanism:
+        "Server-side allowlist + 3-sample consecutive SLO verification prior to closure.",
+    },
+    scale_worker: {
+      diagnosis_category: "Compute / CPU Concurrency Saturation",
+      strategy_title: `Horizontal Capacity Expansion & Concurrent Warmup for ${ctx.service.name}`,
+      why_this_fits_issue:
+        "CPU/queue depth exceeded the SLO ceiling across consecutive samples. Scaling concurrency distributes workload across parallel workers instead of causing cold-start brownouts.",
+      automated_steps: [
+        isExternal
+          ? "Trigger fresh Vercel production rollout + 4-way concurrent HTTPS warmup burst"
+          : "Provision +2 worker replicas and rebalance incoming queue depth",
+        "Verify CPU utilization and HTTP 200 stability across 3 probes",
+      ],
+      application_level_fix:
+        "Move synchronous telemetry reporting or heavy work into background async workers so request threads stay non-blocking.",
+      safeguard_mechanism:
+        "Bounded replica cap (<= 12) + idempotency lock preventing duplicate scale storms.",
+    },
+    rollback_release: {
+      diagnosis_category: "Deployment Regression / Error Surge",
+      strategy_title: `Revert Regression on ${ctx.service.name} to Last Verified Artifact`,
+      why_this_fits_issue:
+        "Error rate or latency regressed after deployment. Restarting a broken release only loops the same bug, so rolling back to the prior stable artifact restores immediate stability.",
+      automated_steps: [
+        isExternal
+          ? "Invoke Vercel Instant Rollback (or redeploy previous READY production artifact)"
+          : `Revert ${ctx.service.active_version} to verified release ${ctx.service.previous_stable_version}`,
+        "Confirm 0% error rate across 3 consecutive post-rollback probes",
+      ],
+      application_level_fix:
+        "Inspect failing serializer/handler diff on recent deploy and gate rollout behind canary error-budget checks.",
+      safeguard_mechanism:
+        "Human approval gate / veto check + instant re-verify rollback verification.",
+    },
+    drain_unhealthy_node: {
+      diagnosis_category: "Unhealthy Node / Upstream Timeout",
+      strategy_title: `Isolate Degraded Instance & Recycle ${ctx.service.name} Compute`,
+      why_this_fits_issue:
+        "Active endpoint showed probe refusal or severe tail degradation. Draining shifts load off stuck containers while cycling healthy capacity cleanly.",
+      automated_steps: [
+        isExternal
+          ? "Recycle degraded Vercel serverless deployment and validate HTTP 2xx health"
+          : "Shift active traffic away from degraded node and provision clean instance",
+        "Re-verify 3 consecutive probe responses",
+      ],
+      application_level_fix:
+        "Add upstream timeout budgets, circuit breakers, and non-blocking /api/health checks so single stalls cannot wedge workers.",
+      safeguard_mechanism:
+        "SSRF-protected probe checks + single fallback cap preventing infinite retry loops.",
+    },
+    restart_service: {
+      diagnosis_category: isExternal
+        ? "External Serverless Degradation / Latency Spike"
+        : "Process Stale State / Memory Pressure",
+      strategy_title: `Controlled Instance Recycle & Live Health Verification on ${ctx.service.name}`,
+      why_this_fits_issue:
+        "Service exhibited transient hang, high heap/latency, or stalled sockets. Cycling instances cleanly clears memory fragmentation and resets blocked workers.",
+      automated_steps: [
+        isExternal
+          ? "Recycle production containers via Vercel/Webhook + run multi-probe HTTP warmup"
+          : "Perform rolling restart with graceful connection draining",
+        "Confirm 3 consecutive healthy samples within SLO",
+      ],
+      application_level_fix:
+        "Ensure /api/health performs lightweight non-blocking liveness checks and offload slow outbound calls asynchronously.",
+      safeguard_mechanism:
+        "Idempotency lock + strict operator approval & audit logging.",
+    },
+  };
+
   const report: AIInvestigationOutput = {
     incident_summary: `${ctx.incidentTitle} affecting ${ctx.service.name} (${ctx.severity.toUpperCase()} severity). ${ctx.incidentSummary}`,
     likely_root_cause:
@@ -108,9 +197,10 @@ export function buildFallbackInvestigation(
       expected_result: actionSpec.expected_effect,
       requires_approval: true,
     },
+    smart_remediation_strategy: strategyByAction[actionId],
     verification_plan: [
       `Confirm ${ctx.service.name} health probe transitions to healthy`,
-      "Verify response latency returns below workspace warning threshold for 3 consecutive samples",
+      "Verify response latency/CPU stabilizes over 3 consecutive samples",
       "Verify error rate stabilizes below workspace error threshold",
     ],
   };
@@ -282,6 +372,14 @@ Respond strictly with a single JSON object matching this exact schema:
     "reason": "string",
     "expected_result": "string",
     "requires_approval": true
+  },
+  "smart_remediation_strategy": {
+    "diagnosis_category": "short label for the exact technical failure class",
+    "strategy_title": "custom issue-specific title tailored to THIS problem and tech stack",
+    "why_this_fits_issue": "2-sentence plain-English explanation addressed to the operator explaining why this exact approach fixes this issue (instead of a blind restart)",
+    "automated_steps": ["concrete automated step 1", "concrete automated step 2"],
+    "application_level_fix": "specific code or architecture fix the developer should apply if root issue is in app code (e.g. non-blocking async telemetry, DB pooling, query optimization)",
+    "safeguard_mechanism": "how Sentinel guarantees safety and rollback protection during recovery"
   },
   "verification_plan": ["string", "string", "string"]
 }`;

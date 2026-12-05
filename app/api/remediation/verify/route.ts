@@ -2,11 +2,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getWorkspaceSession } from "@/lib/supabase/server";
 import { evaluateRecoveryVerification } from "@/lib/sentinel/verification-engine";
-import { executeSafeHttpsProbe } from "@/lib/sentinel/ssrf-guard";
+import { verifyExternalServiceRecovery } from "@/lib/sentinel/cloud-control";
 import { ACTION_REGISTRY } from "@/lib/sentinel/remediation-registry";
+import { MAX_AUTONOMOUS_ATTEMPTS } from "@/app/api/incidents/auto-escalate/route";
 import { isValidUuid, safeErrorResponse } from "@/lib/sentinel/security";
 import type { AnomalyThresholds } from "@/lib/sentinel/anomaly-engine";
-import type { MonitoredService, RemediationActionId } from "@/lib/sentinel/types";
+import type {
+  IncidentAiRawReport,
+  MonitoredService,
+  RemediationActionId,
+} from "@/lib/sentinel/types";
+
+export const maxDuration = 60;
 
 const VerifySchema = z.object({
   remediationRunId: z.string().uuid(),
@@ -93,61 +100,16 @@ export async function POST(req: NextRequest) {
   let lastHttpStatus: number | null = null;
 
   if (service.endpoint_url?.startsWith("https://")) {
-    // External live customer website: execute 3 genuine consecutive HTTPS probes!
-    const checks = [];
-    let consecutiveHealthy = 0;
-
-    for (let i = 1; i <= 3; i++) {
-      const probe = await executeSafeHttpsProbe(service.endpoint_url);
-      lastHttpStatus = probe.httpStatus;
-      const errRate = probe.ok ? 0 : 100;
-      const failures: string[] = [];
-      if (!probe.ok) {
-        failures.push(probe.errorMessage || `HTTP ${probe.httpStatus}`);
-      }
-      if (probe.latencyMs >= thresholds.latencyWarningMs) {
-        failures.push(`latency ${probe.latencyMs}ms >= ${thresholds.latencyWarningMs}ms`);
-      }
-
-      const healthy = failures.length === 0;
-      if (healthy) consecutiveHealthy += 1;
-      else consecutiveHealthy = 0;
-
-      checks.push({
-        sample: i,
-        healthy,
-        latency_ms: probe.latencyMs,
-        cpu_pct: Number(service.cpu_pct),
-        memory_pct: Number(service.memory_pct),
-        error_rate_pct: errRate,
-        ...(failures.length ? { reason: failures.join("; ") } : {}),
-      });
-
-      if (i < 3) {
-        await new Promise((resolve) => setTimeout(resolve, 250));
-      }
-    }
-
-    const passed = consecutiveHealthy === 3;
-    const last = checks[checks.length - 1];
-    outcome = {
-      passed,
-      consecutiveHealthyCount: consecutiveHealthy,
-      checks,
-      afterMetrics: {
-        latency_ms: last.latency_ms,
-        cpu_pct: last.cpu_pct,
-        memory_pct: last.memory_pct,
-        error_rate_pct: last.error_rate_pct,
-        availability: passed ? 100 : 0,
-      },
-      summary: passed
-        ? `Live HTTPS verification passed: 3/3 consecutive probes returned healthy (${last.latency_ms}ms) for ${service.endpoint_url}.`
-        : `Live HTTPS verification failed (${consecutiveHealthy}/3 healthy probes): ${checks.find((c) => !c.healthy)?.reason ?? "threshold exceeded"}.`,
-      alternativeActionId: passed
-        ? null
-        : ACTION_REGISTRY[run.action_id as RemediationActionId].alternative_fallback,
-    };
+    const rawReport = (incidentRow.ai_raw_report ?? null) as IncidentAiRawReport | null;
+    const ext = await verifyExternalServiceRecovery({
+      service,
+      actionId: run.action_id as RemediationActionId,
+      incidentTitle: String(incidentRow.title),
+      thresholds,
+      cloudProof: rawReport?.last_execution_proof ?? null,
+    });
+    outcome = ext.outcome;
+    lastHttpStatus = ext.lastHttpStatus;
   } else {
     // Internal /api/health probe + state machine verification
     let liveProbeLatencyMs: number | null = null;
@@ -293,11 +255,48 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // Verification failed -> keep incident open, record failure, propose alternative action requiring approval
+  // Verification failed -> check retry cap before staging another fallback
+  const { count: failedCount } = await supabase
+    .from("remediation_runs")
+    .select("id", { count: "exact", head: true })
+    .eq("incident_id", run.incident_id)
+    .eq("verification_status", "failed");
+
   await supabase
     .from("monitored_services")
     .update({ status: "degraded", last_checked_at: nowIso })
     .eq("id", service.id);
+
+  if ((failedCount ?? 1) >= MAX_AUTONOMOUS_ATTEMPTS) {
+    const escalatedMsg = `${outcome.summary} Stopped automatic retries after ${failedCount} failed verification cycles.`;
+    await supabase
+      .from("incidents")
+      .update({
+        status: "FAILED",
+        resolution_summary: escalatedMsg,
+      })
+      .eq("id", run.incident_id);
+
+    await supabase.from("audit_logs").insert({
+      workspace_id: workspace.id,
+      incident_id: run.incident_id,
+      remediation_run_id: run.id,
+      actor_id: member.user_id,
+      actor_name: member.display_name,
+      event_type: "RECOVERY_ESCALATED_TO_OPERATOR",
+      summary: escalatedMsg,
+      details: { attempts: failedCount, checks: outcome.checks },
+    });
+
+    return NextResponse.json({
+      ok: true,
+      passed: false,
+      exhaustedRetries: true,
+      alternativeRunId: null,
+      alternativeActionId: null,
+      outcome: { ...outcome, summary: escalatedMsg },
+    });
+  }
 
   await supabase
     .from("incidents")

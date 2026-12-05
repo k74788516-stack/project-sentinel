@@ -41,6 +41,52 @@ export const EvidenceTypeSchema = z.enum([
 ]);
 export type EvidenceType = z.infer<typeof EvidenceTypeSchema>;
 
+export const SmartRemediationStrategySchema = z.object({
+  diagnosis_category: z.string().min(3).max(160),
+  strategy_title: z.string().min(6).max(200),
+  why_this_fits_issue: z.string().min(10).max(1000),
+  automated_steps: z.array(z.string().min(4).max(320)).min(2).max(5),
+  application_level_fix: z.string().min(8).max(900),
+  safeguard_mechanism: z.string().min(6).max(400),
+});
+export type SmartRemediationStrategy = z.infer<
+  typeof SmartRemediationStrategySchema
+>;
+
+export interface CloudExecutionProof {
+  mode: "vercel_api" | "webhook" | "vercel_and_webhook" | "http_warmup_only";
+  action_id: RemediationActionId;
+  real_changes_applied: boolean;
+  target_endpoint: string | null;
+  steps_executed: Array<{
+    step: string;
+    target: string;
+    status: "succeeded" | "skipped" | "failed";
+    detail: string;
+    timestamp: string;
+  }>;
+  vercel_action?: {
+    operation: "redeploy" | "rollback" | "scale_warm";
+    project_id: string;
+    deployment_id?: string;
+    deployment_url?: string;
+    previous_deployment_id?: string;
+    ready_state?: string;
+  };
+  webhook_action?: {
+    url_host: string;
+    http_status?: number;
+    response_excerpt?: string;
+  };
+  warmup_action?: {
+    requests_sent: number;
+    before_latency_ms: number | null;
+    warm_latency_ms: number | null;
+    all_http_ok: boolean;
+  };
+  summary: string;
+}
+
 export const AIInvestigationOutputSchema = z.object({
   incident_summary: z.string().min(12).max(1500),
   likely_root_cause: z.string().min(10).max(1500),
@@ -62,6 +108,7 @@ export const AIInvestigationOutputSchema = z.object({
     expected_result: z.string().min(8).max(800),
     requires_approval: z.boolean(),
   }),
+  smart_remediation_strategy: SmartRemediationStrategySchema.optional(),
   verification_plan: z.array(z.string().min(4).max(300)).min(2).max(8),
 });
 export type AIInvestigationOutput = z.infer<typeof AIInvestigationOutputSchema>;
@@ -103,6 +150,7 @@ export interface AdaptionIncidentEvaluation
 
 export type IncidentAiRawReport = AIInvestigationOutput & {
   adaption_evaluation?: AdaptionIncidentEvaluation | null;
+  last_execution_proof?: CloudExecutionProof | null;
 };
 
 export interface WorkspaceConfig {

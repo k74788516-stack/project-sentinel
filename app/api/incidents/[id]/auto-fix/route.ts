@@ -4,6 +4,8 @@ import { runAutoFixWorkflow } from "@/lib/sentinel/auto-fix";
 import { checkRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 
+export const maxDuration = 60;
+
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> },

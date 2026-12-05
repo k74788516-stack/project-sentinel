@@ -4,6 +4,10 @@ import { getWorkspaceSession } from "@/lib/supabase/server";
 import { validateSafeExternalHttpsUrl } from "@/lib/sentinel/ssrf-guard";
 import { probeAndIngestService } from "@/lib/sentinel/live-probe";
 import { generateWorkspaceIngestKey } from "@/lib/sentinel/api-keys";
+import {
+  encryptCloudSecret,
+  sanitizeServiceForClient,
+} from "@/lib/sentinel/cloud-control";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 import type { MonitoredService } from "@/lib/sentinel/types";
 
@@ -20,6 +24,9 @@ const CreateServiceSchema = z.object({
     .max(500)
     .optional()
     .or(z.literal("")),
+  vercelProjectId: z.string().trim().max(80).optional().or(z.literal("")),
+  vercelTeamId: z.string().trim().max(80).optional().or(z.literal("")),
+  vercelToken: z.string().trim().max(240).optional().or(z.literal("")),
 });
 
 function toSlug(name: string): string {
@@ -48,7 +55,9 @@ export async function GET(req: NextRequest) {
     return safeErrorResponse(500, "Failed to query monitored services.", "DB_ERROR");
   }
 
-  return NextResponse.json({ services: services ?? [] });
+  return NextResponse.json({
+    services: ((services ?? []) as MonitoredService[]).map(sanitizeServiceForClient),
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -76,7 +85,16 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const { name, endpointUrl, tier, activeVersion, recoveryWebhookUrl } = parsed.data;
+  const {
+    name,
+    endpointUrl,
+    tier,
+    activeVersion,
+    recoveryWebhookUrl,
+    vercelProjectId,
+    vercelTeamId,
+    vercelToken,
+  } = parsed.data;
 
   // SSRF validation on website URL
   const endpointCheck = await validateSafeExternalHttpsUrl(endpointUrl);
@@ -123,6 +141,14 @@ export async function POST(req: NextRequest) {
       metadata: {
         runtime_telemetry: false,
         connected_by: member.email,
+        ...(vercelProjectId ? { vercel_project_id: vercelProjectId } : {}),
+        ...(vercelTeamId ? { vercel_team_id: vercelTeamId } : {}),
+        ...(vercelToken
+          ? {
+              vercel_token_enc: encryptCloudSecret(vercelToken),
+              vercel_token_hint: `••••${vercelToken.slice(-4)}`,
+            }
+          : {}),
       },
     })
     .select("*")
@@ -190,7 +216,7 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({
     ok: true,
-    service: refreshed ?? created,
+    service: sanitizeServiceForClient((refreshed ?? created) as MonitoredService),
     probe: probeOutcome,
     generatedIngestKey: newIngestKey,
   });

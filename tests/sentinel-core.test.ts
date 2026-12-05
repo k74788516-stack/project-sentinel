@@ -36,7 +36,15 @@ import {
   generateWorkspaceIngestKey,
   hashIngestKey,
 } from "@/lib/sentinel/api-keys";
-import { filterEligibleEscalationIncidents } from "@/app/api/incidents/auto-escalate/route";
+import {
+  AUTONOMOUS_ESCALATION_DELAY_MS,
+  filterEligibleEscalationIncidents,
+} from "@/app/api/incidents/auto-escalate/route";
+import {
+  decryptCloudSecret,
+  encryptCloudSecret,
+  sanitizeServiceForClient,
+} from "@/lib/sentinel/cloud-control";
 
 const THRESHOLDS: AnomalyThresholds = {
   cpuWarningPct: 80,
@@ -559,18 +567,41 @@ describe("Evaluation Suite & Security Redaction", () => {
     expect(k.keyHash).toBe(hashIngestKey(k.rawKey));
   });
 
-  it("enforces 30s delay and human-rejection veto in autonomous escalation filter", () => {
+  it("enforces 30s delay, human-rejection veto, and 2-attempt loop cap in autonomous escalation filter", () => {
+    expect(AUTONOMOUS_ESCALATION_DELAY_MS).toBe(30_000);
     const now = Date.UTC(2026, 11, 5, 12, 0, 35);
     const eligible = filterEligibleEscalationIncidents({
       nowMs: now,
       rejectedIncidentIds: new Set(["inc-rejected"]),
+      failedAttemptsByIncident: new Map([["inc-looping", 2]]),
       incidents: [
         { id: "inc-fresh", status: "DETECTED", detected_at: new Date(now - 12_000).toISOString() },
         { id: "inc-rejected", status: "DETECTED", detected_at: new Date(now - 45_000).toISOString() },
+        { id: "inc-looping", status: "AWAITING_APPROVAL", detected_at: new Date(now - 45_000).toISOString() },
         { id: "inc-resolved", status: "RESOLVED", detected_at: new Date(now - 60_000).toISOString() },
         { id: "inc-ready", status: "AWAITING_APPROVAL", detected_at: new Date(now - 31_000).toISOString() },
       ],
     });
     expect(eligible.map((i) => i.id)).toEqual(["inc-ready"]);
+  });
+
+  it("encrypts Vercel tokens at rest and strips encrypted ciphertexts from browser payloads", () => {
+    const cipher = encryptCloudSecret("vcp_secret_token_9999");
+    expect(cipher.startsWith("v1:")).toBe(true);
+    expect(cipher).not.toContain("vcp_secret_token_9999");
+    expect(decryptCloudSecret(cipher)).toBe("vcp_secret_token_9999");
+
+    const sanitized = sanitizeServiceForClient({
+      ...SAMPLE_SERVICE,
+      metadata: {
+        vercel_project_id: "prj_123",
+        vercel_team_id: "team_456",
+        vercel_token_enc: cipher,
+        vercel_token_hint: "••••9999",
+      },
+    });
+    expect(sanitized.metadata.vercel_token_enc).toBeUndefined();
+    expect(sanitized.metadata.vercel_configured).toBe(true);
+    expect(sanitized.metadata.vercel_token_hint).toBe("••••9999");
   });
 });

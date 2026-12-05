@@ -18,6 +18,8 @@ import {
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts";
 import { ChartContainer, ChartTooltipContent } from "@/components/ui/chart";
 import {
+  CloudProofPanel,
+  SmartStrategyPanel,
   StatusPill,
   formatShortDateTime,
   formatUtcTime,
@@ -437,12 +439,14 @@ export function IncidentsView({
         {/* 11, 12, 13, 14: Recommended Remediation, Recovery Status, Verification Results, Audit History */}
         <div className="two-col">
           <section className="panel content-card">
-            <h3>11 &amp; 12. Recommended Remediation &amp; Recovery Status</h3>
+            <h3>11 &amp; 12. AI Smart Strategy, Remediation &amp; Cloud Proof</h3>
+            <SmartStrategyPanel strategy={inc.ai_raw_report?.smart_remediation_strategy} />
+            <CloudProofPanel proof={inc.ai_raw_report?.last_execution_proof} />
             {latestRun ? (
               <div className="stack full-width">
                 <div className="info-grid">
                   <div>
-                    <small>Allowlisted Action</small>
+                    <small>Execution Guardrail Category</small>
                     <b className="mono">{latestRun.action_id}</b>
                   </div>
                   <div>
@@ -544,7 +548,9 @@ export function IncidentsView({
     return matchesSev && matchesStatus && matchesQuery;
   });
 
-  const openFiltered = filtered.filter((i) => i.status !== "RESOLVED");
+  const openFiltered = filtered.filter(
+    (i) => i.status !== "RESOLVED" && i.status !== "FAILED",
+  );
 
   return (
     <section className="panel incident-panel">
@@ -684,10 +690,13 @@ export function IncidentsView({
                                       1000,
                                   ),
                               );
-                              return rem > 0 ? `Auto ${rem}s` : "Auto-healing…";
+                              return rem > 0 ? `Auto ${rem}s` : "Escalate ready";
                             })()}
                           </small>
                         )}
+                      {inc.status === "FAILED" && (
+                        <small className="mono red">Needs review</small>
+                      )}
                     </div>
                   ) : (
                     <span className="mono green">Resolved</span>

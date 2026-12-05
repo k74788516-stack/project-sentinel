@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getWorkspaceSession } from "@/lib/supabase/server";
 import { validateSafeExternalHttpsUrl } from "@/lib/sentinel/ssrf-guard";
+import {
+  encryptCloudSecret,
+  sanitizeServiceForClient,
+} from "@/lib/sentinel/cloud-control";
 import { isValidUuid, safeErrorResponse } from "@/lib/sentinel/security";
+import type { MonitoredService } from "@/lib/sentinel/types";
 
 const UpdateServiceSchema = z.object({
   endpointUrl: z.string().trim().min(10).max(500).optional(),
@@ -12,6 +17,10 @@ const UpdateServiceSchema = z.object({
     .max(500)
     .optional()
     .or(z.literal("")),
+  vercelProjectId: z.string().trim().max(80).optional().or(z.literal("")),
+  vercelTeamId: z.string().trim().max(80).optional().or(z.literal("")),
+  vercelToken: z.string().trim().max(240).optional().or(z.literal("")),
+  clearVercelToken: z.boolean().optional(),
 });
 
 export async function GET(
@@ -69,7 +78,7 @@ export async function GET(
     ]);
 
   return NextResponse.json({
-    service,
+    service: sanitizeServiceForClient(service as MonitoredService),
     metrics: [...(metrics ?? [])].reverse(),
     incidents: incidents ?? [],
     logs: logs ?? [],
@@ -124,6 +133,40 @@ export async function PATCH(
     }
   }
 
+  if (
+    parsed.data.vercelProjectId !== undefined ||
+    parsed.data.vercelTeamId !== undefined ||
+    parsed.data.vercelToken !== undefined ||
+    parsed.data.clearVercelToken
+  ) {
+    const { data: existingSvc } = await session.supabase
+      .from("monitored_services")
+      .select("metadata")
+      .eq("workspace_id", session.workspace.id)
+      .eq("id", id)
+      .maybeSingle();
+
+    const nextMeta: Record<string, unknown> = {
+      ...((existingSvc?.metadata as Record<string, unknown> | null) ?? {}),
+    };
+    if (parsed.data.vercelProjectId !== undefined) {
+      if (parsed.data.vercelProjectId) nextMeta.vercel_project_id = parsed.data.vercelProjectId;
+      else delete nextMeta.vercel_project_id;
+    }
+    if (parsed.data.vercelTeamId !== undefined) {
+      if (parsed.data.vercelTeamId) nextMeta.vercel_team_id = parsed.data.vercelTeamId;
+      else delete nextMeta.vercel_team_id;
+    }
+    if (parsed.data.clearVercelToken) {
+      delete nextMeta.vercel_token_enc;
+      delete nextMeta.vercel_token_hint;
+    } else if (parsed.data.vercelToken) {
+      nextMeta.vercel_token_enc = encryptCloudSecret(parsed.data.vercelToken);
+      nextMeta.vercel_token_hint = `••••${parsed.data.vercelToken.slice(-4)}`;
+    }
+    patch.metadata = nextMeta;
+  }
+
   const { data, error } = await session.supabase
     .from("monitored_services")
     .update(patch)
@@ -136,7 +179,10 @@ export async function PATCH(
     return safeErrorResponse(404, "Service not found.", "NOT_FOUND");
   }
 
-  return NextResponse.json({ ok: true, service: data });
+  return NextResponse.json({
+    ok: true,
+    service: sanitizeServiceForClient(data as MonitoredService),
+  });
 }
 
 export async function DELETE(

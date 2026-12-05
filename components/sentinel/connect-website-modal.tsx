@@ -29,6 +29,8 @@ export function ConnectWebsiteModal({
   const [tier, setTier] = useState("web");
   const [activeVersion, setActiveVersion] = useState("v1.0.0");
   const [recoveryWebhookUrl, setRecoveryWebhookUrl] = useState("");
+  const [vercelProjectId, setVercelProjectId] = useState("");
+  const [vercelTeamId, setVercelTeamId] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<ConnectResult | null>(null);
   const [copied, setCopied] = useState("");
@@ -46,6 +48,8 @@ export function ConnectWebsiteModal({
           tier,
           activeVersion,
           recoveryWebhookUrl: recoveryWebhookUrl.trim() || undefined,
+          vercelProjectId: vercelProjectId.trim() || undefined,
+          vercelTeamId: vercelTeamId.trim() || undefined,
         }),
       });
       const json = (await res.json()) as ConnectResult & {
@@ -169,6 +173,25 @@ await fetch("${origin}/api/telemetry/metrics", {
                 placeholder="https://api.vercel.com/v1/integrations/deploy/..."
                 value={recoveryWebhookUrl}
                 onChange={(e) => setRecoveryWebhookUrl(e.target.value)}
+              />
+            </label>
+          </div>
+
+          <div className="two-col full-width">
+            <label className="field">
+              Optional Vercel Project ID (for real cloud restart/rollback)
+              <input
+                placeholder="prj_..."
+                value={vercelProjectId}
+                onChange={(e) => setVercelProjectId(e.target.value)}
+              />
+            </label>
+            <label className="field">
+              Optional Vercel Team ID
+              <input
+                placeholder="team_..."
+                value={vercelTeamId}
+                onChange={(e) => setVercelTeamId(e.target.value)}
               />
             </label>
           </div>
