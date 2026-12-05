@@ -1713,5 +1713,202 @@ footer span {
   .env-badge {
     display: none;
   }
+  .flow-rich {
+    height: 360px !important;
+  }
+}
+
+/* Rich Interactive Topology Map Styles */
+.flow-rich {
+  position: relative;
+  height: 495px;
+  padding: 0;
+  overflow: hidden;
+}
+.topo-node-card {
+  width: 238px;
+  background: linear-gradient(165deg, #1a1826 0%, #13121b 100%);
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: var(--foreground);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  transition: border-color 0.16s, box-shadow 0.16s, transform 0.16s;
+}
+.topo-node-card.is-selected {
+  box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.35), 0 12px 28px rgba(0, 0, 0, 0.5);
+}
+.topo-node-card.is-impacted {
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.28), 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+.topo-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.topo-role-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(139, 92, 246, 0.16);
+  color: #c4b5fd;
+  border: 1px solid rgba(139, 92, 246, 0.3);
+}
+.topo-role-badge.role-database,
+.topo-role-badge.role-cache {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.3);
+}
+.topo-role-badge.role-frontend {
+  background: rgba(52, 211, 153, 0.14);
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.3);
+}
+.topo-role-badge.role-auth {
+  background: rgba(251, 191, 36, 0.14);
+  color: #fcd34d;
+  border-color: rgba(251, 191, 36, 0.3);
+}
+.topo-role-badge.role-ai,
+.topo-role-badge.role-payment {
+  background: rgba(244, 114, 182, 0.14);
+  color: #f9a8d4;
+  border-color: rgba(244, 114, 182, 0.3);
+}
+.topo-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.topo-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.topo-node-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topo-node-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topo-node-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 9px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.topo-node-metrics span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.topo-node-metrics small {
+  font-size: 9px;
+  color: var(--muted);
+}
+.topo-node-metrics b {
+  font-size: 11px;
+  font-family: var(--mono);
+  font-weight: 500;
+}
+.topo-handle {
+  width: 10px !important;
+  height: 10px !important;
+  background: #8b5cf6 !important;
+  border: 2px solid #13121b !important;
+  transition: transform 0.15s;
+}
+.topo-handle:hover {
+  transform: scale(1.35);
+}
+.topo-edge-pill {
+  position: absolute;
+  pointer-events: all;
+  cursor: pointer;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #181624;
+  border: 1px solid rgba(139, 92, 246, 0.45);
+  color: #e4e4ef;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+  transition: border-color 0.15s, background 0.15s;
+}
+.topo-edge-pill:hover,
+.topo-edge-pill.selected {
+  border-color: #c4b5fd;
+  background: #282240;
+}
+.topo-edge-pill.degraded {
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #fcd34d;
+}
+.topo-edge-pill.unhealthy {
+  border-color: rgba(239, 68, 68, 0.7);
+  color: #fca5a5;
+}
+.topo-legend {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(15, 14, 22, 0.86);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  pointer-events: none;
+}
+.topo-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.topo-legend .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.topo-sketch-canvas {
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px dashed rgba(139, 92, 246, 0.45);
+  background: #0e0d15;
+  cursor: crosshair;
+  touch-action: none;
+}
+.pill-amber {
+  border-color: rgba(245, 158, 11, 0.5) !important;
+  color: #fcd34d !important;
+  background: rgba(245, 158, 11, 0.12) !important;
 }
 

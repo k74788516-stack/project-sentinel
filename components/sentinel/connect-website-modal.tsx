@@ -13,6 +13,7 @@ interface ConnectResult {
     errorMessage?: string;
   };
   generatedIngestKey: string | null;
+  addedPaths?: number;
 }
 
 export function ConnectWebsiteModal({
@@ -27,6 +28,7 @@ export function ConnectWebsiteModal({
   const [name, setName] = useState("");
   const [endpointUrl, setEndpointUrl] = useState("");
   const [tier, setTier] = useState("web");
+  const [description, setDescription] = useState("");
   const [activeVersion, setActiveVersion] = useState("v1.0.0");
   const [recoveryWebhookUrl, setRecoveryWebhookUrl] = useState("");
   const [vercelProjectId, setVercelProjectId] = useState("");
@@ -44,8 +46,9 @@ export function ConnectWebsiteModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name,
-          endpointUrl,
+          endpointUrl: endpointUrl.trim() || undefined,
           tier,
+          description: description.trim() || undefined,
           activeVersion,
           recoveryWebhookUrl: recoveryWebhookUrl.trim() || undefined,
           vercelProjectId: vercelProjectId.trim() || undefined,
@@ -61,9 +64,13 @@ export function ConnectWebsiteModal({
         return;
       }
       setResult(json);
+      const pathText =
+        typeof json.addedPaths === "number" && json.addedPaths > 0
+          ? ` Auto-wired ${json.addedPaths} topology path(s).`
+          : "";
       onNotify(
         json.probe.healthy ? "success" : "info",
-        `Connected "${json.service.name}" — live probe HTTP ${json.probe.httpStatus} in ${json.probe.measuredLatencyMs}ms.`,
+        `Added "${json.service.name}" — HTTP ${json.probe.httpStatus} (${json.probe.measuredLatencyMs}ms).${pathText}`,
       );
       await onConnected(json.service.id);
     } finally {
@@ -116,45 +123,60 @@ await fetch("${origin}/api/telemetry/metrics", {
       {!result ? (
         <form className="stack" onSubmit={handleSubmit}>
           <p>
-            Register any public HTTPS website or microservice endpoint (such as a
-            Next.js/Vercel app). Sentinel immediately executes a live SSRF-guarded
-            HTTPS health probe and records real latency and availability.
+            Add any website, API, database, queue, or custom system component.
+            If you provide a live HTTPS URL, Sentinel probes it right away and
+            automatically connects it on the Topology Map.
           </p>
 
           <div className="two-col full-width">
             <label className="field">
-              Website / Service Name
+              Component / Website Name
               <input
                 required
                 minLength={2}
                 maxLength={60}
-                placeholder="MyCampusFix Web"
+                placeholder="e.g. FixMyCampus Web, Postgres DB, Redis"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
             <label className="field">
-              Tier
+              Component Type
               <select value={tier} onChange={(e) => setTier(e.target.value)}>
-                <option value="web">Web Frontend / Next.js</option>
-                <option value="api">API / Backend</option>
-                <option value="core">Core Service</option>
-                <option value="database">Database Proxy</option>
-                <option value="worker">Background Worker</option>
+                <option value="web">Web App / Frontend</option>
+                <option value="edge">Gateway / Load Balancer</option>
+                <option value="security">Login / Auth Service</option>
+                <option value="api">Backend API / Server</option>
+                <option value="intelligence">AI Engine / Model</option>
+                <option value="worker">Background Worker / Queue</option>
+                <option value="database">Database / Storage</option>
+                <option value="cache">Fast Cache (Redis)</option>
+                <option value="messaging">Emails / Alerts</option>
+                <option value="core">Custom Component</option>
               </select>
             </label>
           </div>
 
-          <label className="field">
-            Live HTTPS Health Endpoint URL
-            <input
-              type="url"
-              required
-              placeholder="https://your-app.vercel.app/api/health"
-              value={endpointUrl}
-              onChange={(e) => setEndpointUrl(e.target.value)}
-            />
-          </label>
+          <div className="two-col full-width">
+            <label className="field">
+              Live HTTPS URL (optional for internal DB/Queue)
+              <input
+                type="url"
+                placeholder="https://your-app.vercel.app/api/health"
+                value={endpointUrl}
+                onChange={(e) => setEndpointUrl(e.target.value)}
+              />
+            </label>
+            <label className="field">
+              What does this do? (helps AI draw paths)
+              <input
+                maxLength={200}
+                placeholder="e.g. Handles payments and saves orders to DB"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </label>
+          </div>
 
           <div className="two-col full-width">
             <label className="field">

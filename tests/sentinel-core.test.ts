@@ -46,6 +46,12 @@ import {
   encryptCloudSecret,
   sanitizeServiceForClient,
 } from "@/lib/sentinel/cloud-control";
+import {
+  classifyComponentRole,
+  computeLayeredTopologyPositions,
+  inferArchitecturePathsDeterministic,
+  parseTextArchitectureSketch,
+} from "@/lib/sentinel/topology-intelligence";
 
 const THRESHOLDS: AnomalyThresholds = {
   cpuWarningPct: 80,
@@ -658,5 +664,109 @@ describe("Evaluation Suite & Security Redaction", () => {
       if (prevKey === undefined) delete process.env.ADAPTION_API_KEY;
       else process.env.ADAPTION_API_KEY = prevKey;
     }
+  });
+});
+
+describe("Smart Topology Architecture & Sketch Understanding", () => {
+  it("classifies diverse components and auto-wires FixMyCampus -> Backend-FixMyCmapus -> DB/Cache", () => {
+    const fe: MonitoredService = {
+      ...SAMPLE_SERVICE,
+      id: "fe-1",
+      slug: "fixmycampus",
+      name: "FixMyCampus",
+      tier: "web",
+      endpoint_url: "https://fixmycampus.vercel.app",
+    };
+    const api: MonitoredService = {
+      ...SAMPLE_SERVICE,
+      id: "api-1",
+      slug: "backend-fixmycmapus",
+      name: "Backend-FixMyCmapus",
+      tier: "api",
+      endpoint_url: "https://fixmycampus-backend.vercel.app/api/health",
+    };
+    const db: MonitoredService = {
+      ...SAMPLE_SERVICE,
+      id: "db-1",
+      slug: "supabase-postgres",
+      name: "Supabase Postgres DB",
+      tier: "database",
+      endpoint_url: null,
+    };
+    const cache: MonitoredService = {
+      ...SAMPLE_SERVICE,
+      id: "cache-1",
+      slug: "redis-cache",
+      name: "Redis Cache",
+      tier: "cache",
+      endpoint_url: null,
+    };
+
+    expect(classifyComponentRole(fe).role).toBe("frontend");
+    expect(classifyComponentRole(api).role).toBe("api");
+    expect(classifyComponentRole(db).role).toBe("database");
+    expect(classifyComponentRole(cache).role).toBe("cache");
+
+    const suggested = inferArchitecturePathsDeterministic([fe, api, db, cache]);
+    expect(
+      suggested.some(
+        (e) => e.sourceServiceId === "fe-1" && e.targetServiceId === "api-1",
+      ),
+    ).toBe(true);
+    expect(
+      suggested.some(
+        (e) =>
+          e.sourceServiceId === "api-1" &&
+          e.targetServiceId === "db-1" &&
+          e.dependencyType === "database",
+      ),
+    ).toBe(true);
+    expect(
+      suggested.some(
+        (e) => e.sourceServiceId === "api-1" && e.targetServiceId === "cache-1",
+      ),
+    ).toBe(true);
+  });
+
+  it("parses user-drawn arrow text sketches and computes ordered non-overlapping coordinates", () => {
+    const parsed = parseTextArchitectureSketch(
+      "Mobile App -> API Gateway -> Auth Service, Payment Service -> Postgres DB",
+    );
+    expect(parsed.nodes.map((n) => n.name)).toContain("API Gateway");
+    expect(parsed.nodes.map((n) => n.name)).toContain("Postgres DB");
+    expect(
+      parsed.edges.some(
+        (e) =>
+          e.sourceName === "Payment Service" &&
+          e.targetName === "Postgres DB" &&
+          e.dependencyType === "database",
+      ),
+    ).toBe(true);
+
+    const fe = { ...SAMPLE_SERVICE, id: "n1", name: "Web App", tier: "web" };
+    const api = { ...SAMPLE_SERVICE, id: "n2", name: "Backend API", tier: "api" };
+    const db = { ...SAMPLE_SERVICE, id: "n3", name: "Main DB", tier: "database" };
+    const coords = computeLayeredTopologyPositions(
+      [fe, api, db],
+      [
+        {
+          id: "d1",
+          source_service_id: "n1",
+          target_service_id: "n2",
+          dependency_type: "sync_http",
+          criticality: "critical",
+        },
+        {
+          id: "d2",
+          source_service_id: "n2",
+          target_service_id: "n3",
+          dependency_type: "database",
+          criticality: "critical",
+        },
+      ],
+      true,
+    );
+    expect(coords.get("n1")!.x).toBeLessThan(coords.get("n2")!.x);
+    expect(coords.get("n2")!.x).toBeLessThan(coords.get("n3")!.x);
   });
 });

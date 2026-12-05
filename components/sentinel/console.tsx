@@ -754,6 +754,8 @@ export function SentinelConsole({
                   setSelectedServiceId(svc.id);
                   navigate("Services");
                 }}
+                onRefreshDashboard={() => refreshDashboard()}
+                onNotify={notify}
               />
             )}
 

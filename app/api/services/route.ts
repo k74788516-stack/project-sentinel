@@ -9,14 +9,18 @@ import {
   sanitizeServiceForClient,
 } from "@/lib/sentinel/cloud-control";
 import { safeErrorResponse } from "@/lib/sentinel/security";
-import type { MonitoredService } from "@/lib/sentinel/types";
+import {
+  analyzeTopologyWithAI,
+  applyTopologyPlanToWorkspace,
+  classifyComponentRole,
+} from "@/lib/sentinel/topology-intelligence";
+import type { MonitoredService, ServiceDependency } from "@/lib/sentinel/types";
 
 const CreateServiceSchema = z.object({
   name: z.string().trim().min(2).max(60),
-  endpointUrl: z.string().trim().min(10).max(500),
-  tier: z
-    .enum(["web", "api", "core", "database", "worker", "messaging", "security"])
-    .default("web"),
+  endpointUrl: z.string().trim().max(500).optional().or(z.literal("")),
+  tier: z.string().trim().min(2).max(24).default("web"),
+  description: z.string().trim().max(240).optional().or(z.literal("")),
   activeVersion: z.string().trim().min(1).max(32).default("v1.0.0"),
   recoveryWebhookUrl: z
     .string()
@@ -89,6 +93,7 @@ export async function POST(req: NextRequest) {
     name,
     endpointUrl,
     tier,
+    description,
     activeVersion,
     recoveryWebhookUrl,
     vercelProjectId,
@@ -96,10 +101,14 @@ export async function POST(req: NextRequest) {
     vercelToken,
   } = parsed.data;
 
-  // SSRF validation on website URL
-  const endpointCheck = await validateSafeExternalHttpsUrl(endpointUrl);
-  if (!endpointCheck.valid) {
-    return safeErrorResponse(400, endpointCheck.reason, "INVALID_ENDPOINT_URL");
+  // SSRF validation when an external website URL is provided
+  let validEndpointUrl: string | null = null;
+  if (endpointUrl?.trim()) {
+    const endpointCheck = await validateSafeExternalHttpsUrl(endpointUrl.trim());
+    if (!endpointCheck.valid) {
+      return safeErrorResponse(400, endpointCheck.reason, "INVALID_ENDPOINT_URL");
+    }
+    validEndpointUrl = endpointCheck.url.toString();
   }
 
   let cleanWebhook: string | null = null;
@@ -117,6 +126,12 @@ export async function POST(req: NextRequest) {
 
   const { supabase, workspace, member, user } = session;
   const slug = toSlug(name);
+  const roleClass = classifyComponentRole({
+    name,
+    tier,
+    endpointUrl: validEndpointUrl,
+    description: description || undefined,
+  });
 
   const { data: created, error } = await supabase
     .from("monitored_services")
@@ -124,22 +139,26 @@ export async function POST(req: NextRequest) {
       workspace_id: workspace.id,
       slug,
       name,
-      tier,
-      endpoint_url: endpointCheck.url.toString(),
+      tier: tier || roleClass.defaultTier,
+      endpoint_url: validEndpointUrl,
       recovery_webhook_url: cleanWebhook,
-      telemetry_mode: "external_probe",
+      telemetry_mode: validEndpointUrl ? "external_probe" : "external_push",
       status: "healthy",
       availability: 100,
-      latency_ms: 0,
-      cpu_pct: 0,
-      memory_pct: 0,
+      latency_ms: validEndpointUrl ? 0 : 12,
+      cpu_pct: validEndpointUrl ? 0 : 10,
+      memory_pct: validEndpointUrl ? 0 : 20,
       error_rate_pct: 0,
-      throughput_rps: 0,
+      throughput_rps: validEndpointUrl ? 0 : 40,
       replica_count: 1,
       active_version: activeVersion,
       previous_stable_version: activeVersion,
       metadata: {
         runtime_telemetry: false,
+        virtual_topology_node: !validEndpointUrl,
+        component_role: roleClass.role,
+        friendly_role_label: roleClass.friendlyRoleLabel,
+        architecture_summary: description?.trim() || roleClass.summary,
         connected_by: member.email,
         ...(vercelProjectId ? { vercel_project_id: vercelProjectId } : {}),
         ...(vercelTeamId ? { vercel_team_id: vercelTeamId } : {}),
@@ -185,17 +204,27 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Immediately run real live HTTPS probe against customer's URL
-  const probeOutcome = await probeAndIngestService({
-    supabase,
-    workspace,
-    service: created as MonitoredService,
-    appOrigin: req.nextUrl.origin,
-    actorName: member.display_name,
-  });
+  // Run live HTTPS probe when external URL exists (otherwise mark nominal virtual node probe)
+  const probeOutcome = validEndpointUrl
+    ? await probeAndIngestService({
+        supabase,
+        workspace,
+        service: created as MonitoredService,
+        appOrigin: req.nextUrl.origin,
+        actorName: member.display_name,
+      })
+    : {
+        serviceId: created.id,
+        serviceName: name,
+        endpoint: "internal-component",
+        httpStatus: 200,
+        measuredLatencyMs: 12,
+        healthy: true,
+      };
 
   // Auto-calibrate latency SLO if the newly connected healthy endpoint naturally exceeds default threshold
   if (
+    validEndpointUrl &&
     probeOutcome.healthy &&
     probeOutcome.measuredLatencyMs >= workspace.latency_warning_threshold_ms &&
     probeOutcome.measuredLatencyMs < 4000
@@ -213,17 +242,61 @@ export async function POST(req: NextRequest) {
       .eq("id", workspace.id);
   }
 
+  // Automatically understand this new service and connect topology paths with existing components
+  let addedPaths = 0;
+  try {
+    const [{ data: allSvcs }, { data: allDeps }] = await Promise.all([
+      supabase
+        .from("monitored_services")
+        .select("*")
+        .eq("workspace_id", workspace.id)
+        .order("name", { ascending: true }),
+      supabase
+        .from("service_dependencies")
+        .select("*")
+        .eq("workspace_id", workspace.id),
+    ]);
+    const topoPlan = await analyzeTopologyWithAI({
+      existingServices: (allSvcs ?? []) as MonitoredService[],
+      existingDependencies: (allDeps ?? []) as ServiceDependency[],
+      newItemContext: {
+        name,
+        tier: roleClass.defaultTier,
+        description: description?.trim() || roleClass.summary,
+        endpointUrl: validEndpointUrl,
+      },
+      allowCreateNewNodes: false,
+    });
+    const applied = await applyTopologyPlanToWorkspace({
+      supabase,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      actorName: member.display_name,
+      origin: "ai",
+      allowCreateNewNodes: false,
+      focusServiceIds: [created.id],
+      plan: topoPlan.plan,
+      providerModel: topoPlan.providerModel,
+    });
+    addedPaths = applied.addedDependenciesCount;
+  } catch {
+    // Non-blocking: service creation still succeeds cleanly even if AI topology times out
+  }
+
   await supabase.from("audit_logs").insert({
     workspace_id: workspace.id,
     actor_id: user.id,
     actor_name: member.display_name,
     event_type: "EXTERNAL_SERVICE_CONNECTED",
-    summary: `Connected external website "${name}" (${endpointCheck.url.toString()}); initial probe HTTP ${probeOutcome.httpStatus} (${probeOutcome.measuredLatencyMs}ms).`,
+    summary: validEndpointUrl
+      ? `Connected "${name}" (${validEndpointUrl}); initial probe HTTP ${probeOutcome.httpStatus} (${probeOutcome.measuredLatencyMs}ms); auto-wired ${addedPaths} path(s).`
+      : `Added component "${name}" (${roleClass.friendlyRoleLabel}); auto-wired ${addedPaths} path(s).`,
     details: {
       service_id: created.id,
       slug,
       http_status: probeOutcome.httpStatus,
       latency_ms: probeOutcome.measuredLatencyMs,
+      added_paths: addedPaths,
     },
   });
 
@@ -238,5 +311,6 @@ export async function POST(req: NextRequest) {
     service: sanitizeServiceForClient((refreshed ?? created) as MonitoredService),
     probe: probeOutcome,
     generatedIngestKey: newIngestKey,
+    addedPaths,
   });
 }
