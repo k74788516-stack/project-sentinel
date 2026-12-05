@@ -48,7 +48,7 @@ const PAGE_DESCRIPTIONS: Record<SentinelPage, string> = {
   Incidents:
     "Correlated incident lifecycle queue with 14-section root-cause, evidence, remediation, and audit dossiers.",
   "AI Investigation":
-    "Gemini-powered evidence-grounded root-cause analysis and read-only SRE operations copilot.",
+    "Gemini-powered evidence-grounded root-cause analysis and Adaption AI SRE operations copilot.",
   "Recovery Center":
     "Allowlisted self-healing workflows with human approval gates, idempotent execution, and 3-sample verification.",
   Observability:

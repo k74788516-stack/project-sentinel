@@ -23,7 +23,10 @@ import {
   AIInvestigationOutputSchema,
   type MonitoredService,
 } from "@/lib/sentinel/types";
-import { investigateIncidentWithGemini } from "@/lib/sentinel/ai-investigator";
+import {
+  askIncidentAssistant,
+  investigateIncidentWithGemini,
+} from "@/lib/sentinel/ai-investigator";
 import { redactSensitiveText } from "@/lib/sentinel/security";
 import {
   isPrivateOrReservedIp,
@@ -466,6 +469,55 @@ describe("Evaluation Suite & Security Redaction", () => {
       // Ensure fallback helper also produces bounded scores
       const fb = buildDeterministicAdaptionFallback(ctx, "test");
       expect(fb.overall_score).toBeGreaterThan(0);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevKey === undefined) delete process.env.ADAPTION_API_KEY;
+      else process.env.ADAPTION_API_KEY = prevKey;
+    }
+  });
+
+  it("answers SRE Copilot questions via Adaption Labs Responses API", async () => {
+    const prevKey = process.env.ADAPTION_API_KEY;
+    process.env.ADAPTION_API_KEY = "pt_live_copilot_test_9999";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: "resp_copilot_1",
+          model: "gemma-4-26b-a4b-it",
+          output_text: JSON.stringify({
+            answer: "Confirmed by 240ms latency and 92% CPU spikes on Notification Service; scaling workers drains backlog safely.",
+          }),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    try {
+      const reply = await askIncidentAssistant({
+        question: "What evidence confirms the root cause?",
+        preferredModel: "gemma-4-26b-a4b-it",
+        ctx: {
+          incidentCode: "INC-2049",
+          incidentTitle: "Notification latency anomaly",
+          incidentSummary: "Latency 240ms, CPU 92%",
+          severity: "critical",
+          service: SAMPLE_SERVICE,
+          dependencies: [],
+          metrics: [],
+          logs: [],
+          evidence: [],
+          historicalKb: [],
+        },
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchSpy.mock.calls[0];
+      expect(String(url)).toBe("https://api.prod.adaptionlabs.ai/api/v1/responses");
+      expect((init?.headers as Record<string, string>).Authorization).toBe(
+        "Bearer pt_live_copilot_test_9999",
+      );
+      expect(reply.status).toBe("completed");
+      expect(reply.model).toBe("gemma-4-26b-a4b-it");
+      expect(reply.answer).toContain("240ms");
     } finally {
       fetchSpy.mockRestore();
       if (prevKey === undefined) delete process.env.ADAPTION_API_KEY;

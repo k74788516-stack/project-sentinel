@@ -10,6 +10,12 @@ import {
 } from "./types";
 import { ACTION_REGISTRY } from "./remediation-registry";
 import { redactSensitiveText } from "./security";
+import {
+  ADAPTION_ALLOWED_MODELS,
+  ADAPTION_COPILOT_DEFAULT_MODEL,
+  callAdaptionResponsesApi,
+  extractAdaptionJsonObject,
+} from "./adaption-evaluator";
 
 export interface InvestigationContext {
   incidentCode: string;
@@ -368,53 +374,95 @@ Respond strictly with a single JSON object matching this exact schema:
 }
 
 /**
- * Grounded conversational SRE copilot answering questions strictly from incident telemetry & evidence.
+ * Grounded conversational SRE copilot powered by Adaption Labs Responses API,
+ * answering operator questions strictly from persisted incident telemetry & evidence.
  */
 export async function askIncidentAssistant(params: {
   question: string;
   ctx: InvestigationContext;
+  preferredModel?: string;
 }): Promise<{ answer: string; model: string; status: "completed" | "fallback" }> {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.ADAPTION_API_KEY?.trim();
   const cleanQ = redactSensitiveText(params.question.trim());
 
   if (!apiKey) {
     return {
-      answer: `Based on recorded evidence for ${params.ctx.incidentCode} (${params.ctx.service.name}): ${params.ctx.incidentSummary}. Recommended allowlisted action: ${pickDeterministicFallbackAction(params.ctx)}. (Gemini API key unavailable; deterministic summary returned.)`,
+      answer: `Based on recorded evidence for ${params.ctx.incidentCode} (${params.ctx.service.name}): ${params.ctx.incidentSummary}. Recommended allowlisted action: ${pickDeterministicFallbackAction(params.ctx)}. (Adaption API key unavailable; deterministic summary returned.)`,
       model: "deterministic-fallback-v1",
       status: "fallback",
     };
   }
 
-  const prompt = `You are Project Sentinel's SRE Operations Copilot.
-Answer the operator's question concisely using ONLY the incident telemetry, logs, dependencies, and KB context below.
-If data is missing, say so explicitly. Never invent shell commands or credentials.
+  const telemetryMode = params.ctx.service.telemetry_mode ?? "seed";
+  const runtimeTelemetry = Boolean(params.ctx.service.metadata?.runtime_telemetry);
+  const cpuLabel =
+    telemetryMode === "external_probe" && !runtimeTelemetry
+      ? "Agent N/A"
+      : `${params.ctx.service.cpu_pct}%`;
+  const memLabel =
+    telemetryMode === "external_probe" && !runtimeTelemetry
+      ? "Agent N/A"
+      : `${params.ctx.service.memory_pct}%`;
 
-Incident: ${params.ctx.incidentCode} · ${params.ctx.incidentTitle} (${params.ctx.severity})
-Service: ${params.ctx.service.name} (status=${params.ctx.service.status}, latency=${params.ctx.service.latency_ms}ms, cpu=${params.ctx.service.cpu_pct}%, mem=${params.ctx.service.memory_pct}%, err=${params.ctx.service.error_rate_pct}%, version=${params.ctx.service.active_version}, replicas=${params.ctx.service.replica_count})
+  const instructions = `You are Project Sentinel's Autonomous SRE Operations Copilot powered by Adaption AI.
+Answer the operator's question concisely (2-4 sentences max) using ONLY the incident telemetry, logs, dependencies, and Knowledge Base context provided.
+If data is missing (or CPU/Memory is Agent N/A), state that explicitly. Never invent shell commands, unrecorded metrics, or credentials.
+Respond strictly as valid JSON: { "answer": "concise technical answer grounded in the evidence" }`;
+
+  const inputPrompt = `Incident: ${params.ctx.incidentCode} · ${params.ctx.incidentTitle} (${params.ctx.severity})
+Service: ${params.ctx.service.name} (status=${params.ctx.service.status}, telemetry_mode=${telemetryMode}, latency=${params.ctx.service.latency_ms}ms, cpu=${cpuLabel}, mem=${memLabel}, err=${params.ctx.service.error_rate_pct}%, version=${params.ctx.service.active_version}, replicas=${params.ctx.service.replica_count})
 Summary: ${params.ctx.incidentSummary}
+Current AI Root Cause: ${params.ctx.evidence[0]?.summary ?? params.ctx.incidentSummary}
 Dependencies: ${params.ctx.dependencies.join(", ") || "None"}
-Recent Logs: ${params.ctx.logs.slice(0, 5).map((l) => `[${l.level}] ${l.message}`).join(" | ") || "None"}
+Recent Metrics: ${params.ctx.metrics.slice(0, 4).map((m) => `latency=${m.latency_ms}ms cpu=${telemetryMode === "external_probe" && !runtimeTelemetry ? "Agent N/A" : `${m.cpu_pct}%`} err=${m.error_rate_pct}%`).join(" | ") || "None"}
+Recent Logs: ${params.ctx.logs.slice(0, 5).map((l) => `[${l.level}] ${redactSensitiveText(l.message)}`).join(" | ") || "None"}
 Historical KB: ${params.ctx.historicalKb.slice(0, 2).map((k) => `${k.problem_pattern} -> ${k.remediation_action}`).join(" | ") || "None"}
 
-Operator Question: ${cleanQ}
+Operator Question: ${cleanQ}`;
 
-Respond with JSON: { "answer": "concise technical answer grounded in the evidence above" }`;
+  const candidates = Array.from(
+    new Set(
+      [
+        params.preferredModel,
+        process.env.ADAPTION_COPILOT_MODEL,
+        ADAPTION_COPILOT_DEFAULT_MODEL,
+        ...ADAPTION_ALLOWED_MODELS,
+      ].filter((m): m is string => Boolean(m && m.trim())),
+    ),
+  );
 
-  const candidates = [
-    process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3.8-flash",
-  ];
-
-  for (const model of Array.from(new Set(candidates))) {
+  for (const model of candidates) {
     try {
-      const { text } = await callGeminiJson(apiKey, model, prompt);
-      const parsed = JSON.parse(text) as { answer?: unknown };
-      if (typeof parsed.answer === "string" && parsed.answer.trim().length > 0) {
-        return { answer: parsed.answer.trim(), model, status: "completed" };
+      const response = await callAdaptionResponsesApi({
+        apiKey,
+        model,
+        instructions,
+        input: inputPrompt,
+        maxOutputTokens: 450,
+      });
+
+      const jsonText = extractAdaptionJsonObject(response.text);
+      try {
+        const parsed = JSON.parse(jsonText) as { answer?: unknown };
+        if (typeof parsed.answer === "string" && parsed.answer.trim().length > 0) {
+          return {
+            answer: redactSensitiveText(parsed.answer.trim()),
+            model: response.model,
+            status: "completed",
+          };
+        }
+      } catch {
+        const plain = response.text.trim();
+        if (plain.length >= 12) {
+          return {
+            answer: redactSensitiveText(plain),
+            model: response.model,
+            status: "completed",
+          };
+        }
       }
     } catch {
-      // Try next fallback model
+      // Try next Adaption fallback model
     }
   }
 

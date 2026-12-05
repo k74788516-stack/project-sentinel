@@ -15,10 +15,11 @@ import {
 
 export const ADAPTION_API_BASE_URL = "https://api.prod.adaptionlabs.ai/api/v1";
 export const ADAPTION_DEFAULT_MODEL = "qwen3.8-27b";
+export const ADAPTION_COPILOT_DEFAULT_MODEL = "gemma-4-26b-a4b-it";
 export const ADAPTION_ALLOWED_MODELS = [
-  "qwen3.8-27b",
-  "deepseek-v4-flash",
   "gemma-4-26b-a4b-it",
+  "deepseek-v4-flash",
+  "qwen3.8-27b",
   "glm-5.3-flash",
 ] as const;
 
@@ -139,11 +140,12 @@ interface AdaptionResponsePayload {
   };
 }
 
-async function callAdaptionResponsesApi(params: {
+export async function callAdaptionResponsesApi(params: {
   apiKey: string;
   model: string;
   instructions: string;
   input: string;
+  maxOutputTokens?: number;
 }): Promise<{
   text: string;
   responseId: string | null;
@@ -166,7 +168,7 @@ async function callAdaptionResponsesApi(params: {
         instructions: params.instructions,
         input: params.input,
         temperature: 0.1,
-        max_output_tokens: 900,
+        max_output_tokens: params.maxOutputTokens ?? 900,
         store: false,
       }),
     });

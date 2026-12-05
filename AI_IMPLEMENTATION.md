@@ -25,7 +25,7 @@ Project Sentinel integrates Google Gemini exclusively inside server-side Next.js
    - `verification_plan[]`
 3. **Citation Verification**: Cited `evidence_id` values are cross-checked against the actual UUIDs/codes supplied in the prompt. If a model cites an unknown ID, unverified entries are filtered out, primary verified evidence is re-attached, and `confidence` is capped (`<= 0.55`) with an explicit `uncertainty_note`.
 4. **Graceful Deterministic Fallback**: If the Gemini API fails or returns malformed output, `buildFallbackInvestigation()` produces a deterministic diagnosis clearly labeled `ai_status: "fallback"` and `model: "deterministic-fallback-v1"`, keeping monitoring and recovery operational without misrepresenting fallback output as LLM output.
-5. **Interactive SRE Copilot (`POST /api/incidents/[id]/assistant`)**: Answers operator questions strictly from the active incident's verified logs, metrics, dependencies, and Knowledge Base context.
+5. **Interactive SRE Copilot (`POST /api/incidents/[id]/assistant`)**: Powered by **Adaption Labs Responses API** (`gemma-4-26b-a4b-it` default, switchable to `deepseek-v4-flash`, `qwen3.8-27b`, or `glm-5.3-flash`), answering operator questions strictly from the active incident's verified logs, metrics, dependencies, and Knowledge Base context.
 
 ---
 

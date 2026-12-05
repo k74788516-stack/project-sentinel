@@ -14,6 +14,10 @@ import {
 import { StatusPill, formatUtcTime, type SentinelPage } from "./ui-helpers";
 import type { IncidentBundle } from "@/lib/sentinel/incident-loader";
 import type { IncidentRecord } from "@/lib/sentinel/types";
+import {
+  ADAPTION_ALLOWED_MODELS,
+  ADAPTION_COPILOT_DEFAULT_MODEL,
+} from "@/lib/sentinel/adaption-evaluator";
 
 interface CopilotTurn {
   id: string;
@@ -41,6 +45,9 @@ export function InvestigationView({
   const [bundle, setBundle] = useState<IncidentBundle | null>(null);
   const [running, setRunning] = useState(false);
   const [question, setQuestion] = useState("");
+  const [copilotModel, setCopilotModel] = useState<string>(
+    ADAPTION_COPILOT_DEFAULT_MODEL,
+  );
   const [asking, setAsking] = useState(false);
   const [turns, setTurns] = useState<CopilotTurn[]>([]);
 
@@ -98,7 +105,7 @@ export function InvestigationView({
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: clean }),
+          body: JSON.stringify({ question: clean, model: copilotModel }),
         },
       );
       const json = (await res.json()) as {
@@ -118,7 +125,7 @@ export function InvestigationView({
           id: `${selectedIncidentId}-${Date.now()}`,
           question: clean,
           answer: json.answer!,
-          model: json.model || "gemini",
+          model: json.model || copilotModel,
           status: json.status || "completed",
         },
       ]);
@@ -491,7 +498,7 @@ export function InvestigationView({
             </section>
           </div>
 
-          {/* Historical Knowledge Base Precedents + Real Gemini SRE Copilot */}
+          {/* Historical Knowledge Base Precedents + Adaption AI SRE Copilot */}
           <div className="two-col">
             <section className="panel content-card">
               <div className="panel-name">
@@ -514,12 +521,25 @@ export function InvestigationView({
             </section>
 
             <section className="panel content-card">
-              <div className="eyebrow">
-                <Sparkles size={12} /> GEMINI SRE COPILOT (READ-ONLY GROUNDED Q&amp;A)
+              <div className="panel-head full-width wrap">
+                <div className="eyebrow">
+                  <Sparkles size={12} /> ADAPTION AI SRE COPILOT (READ-ONLY GROUNDED Q&amp;A)
+                </div>
+                <select
+                  aria-label="Adaption Reply AI Model"
+                  value={copilotModel}
+                  onChange={(e) => setCopilotModel(e.target.value)}
+                >
+                  {ADAPTION_ALLOWED_MODELS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
               </div>
               <p>
-                Ask questions grounded strictly in {inc.incident_code} metrics, logs,
-                and dependency telemetry.
+                Ask Adaption AI questions grounded strictly in {inc.incident_code} metrics,
+                logs, and dependency telemetry.
               </p>
 
               <div className="inline">
@@ -560,8 +580,8 @@ export function InvestigationView({
                 }}
               >
                 <input
-                  aria-label="Ask SRE Copilot"
-                  placeholder={`Ask Gemini about ${inc.incident_code}…`}
+                  aria-label="Ask Adaption SRE Copilot"
+                  placeholder={`Ask Adaption AI (${copilotModel}) about ${inc.incident_code}…`}
                   value={question}
                   onChange={(e) => setQuestion(e.target.value)}
                   maxLength={600}

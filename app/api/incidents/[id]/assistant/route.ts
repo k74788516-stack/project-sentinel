@@ -3,11 +3,15 @@ import { z } from "zod";
 import { getWorkspaceSession } from "@/lib/supabase/server";
 import { loadIncidentBundle } from "@/lib/sentinel/incident-loader";
 import { askIncidentAssistant } from "@/lib/sentinel/ai-investigator";
+import { ADAPTION_ALLOWED_MODELS } from "@/lib/sentinel/adaption-evaluator";
 import { checkRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
 
+export const maxDuration = 60;
+
 const AssistantQuestionSchema = z.object({
   question: z.string().trim().min(2).max(600),
+  model: z.enum(ADAPTION_ALLOWED_MODELS).optional(),
 });
 
 export async function POST(
@@ -53,6 +57,7 @@ export async function POST(
 
   const reply = await askIncidentAssistant({
     question: parsed.data.question,
+    preferredModel: parsed.data.model,
     ctx: {
       incidentCode: bundle.incident.incident_code,
       incidentTitle: bundle.incident.title,
