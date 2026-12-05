@@ -1832,9 +1832,10 @@ footer span {
   color: var(--muted);
 }
 .topo-node-metrics b {
-  font-size: 11px;
+  font-size: 10.5px;
   font-family: var(--mono);
   font-weight: 500;
+  white-space: nowrap;
 }
 .topo-handle {
   width: 10px !important;
@@ -1957,12 +1958,32 @@ footer span {
 }
 .server-chat-head {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border);
+  background: #191724;
+}
+.server-chat-head-top {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--border);
-  background: #191724;
+  width: 100%;
+}
+.server-chat-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.server-chat-head-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
 }
 .server-chat-body {
   flex: 1;

@@ -109,21 +109,43 @@ export function ServerChatWidget({
       {open && (
         <aside className="server-chat-drawer" aria-label="Server AI Assistant">
           <div className="server-chat-head">
-            <div className="inline">
-              <Sparkles size={15} className="purple" />
-              <div>
+            <div className="server-chat-head-top">
+              <div className="inline" style={{ flexWrap: "nowrap", minWidth: 0 }}>
+                <Sparkles size={15} className="purple" style={{ flexShrink: 0 }} />
                 <strong>Server AI Chat</strong>
-                <small className="muted" style={{ display: "block", fontSize: 11 }}>
-                  {workspaceName} · Powered by Adaption AI
-                </small>
+              </div>
+              <div className="server-chat-actions">
+                {messages.length > 0 && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Clear chat"
+                    aria-label="Clear chat"
+                    onClick={() => setMessages([])}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="Minimize chat"
+                  aria-label="Minimize chat"
+                  onClick={() => onToggle(false)}
+                >
+                  <X size={16} />
+                </button>
               </div>
             </div>
-            <div className="inline">
+            <div className="server-chat-head-sub">
+              <small className="muted" style={{ fontSize: 11 }}>
+                {workspaceName} · Adaption AI
+              </small>
               <select
                 aria-label="Server Chat AI Model"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
-                style={{ fontSize: 11, padding: "4px 6px" }}
+                style={{ fontSize: 11, padding: "3px 6px", maxWidth: 165 }}
               >
                 {ADAPTION_CHAT_MODELS.map((m) => (
                   <option key={m} value={m}>
@@ -131,26 +153,6 @@ export function ServerChatWidget({
                   </option>
                 ))}
               </select>
-              {messages.length > 0 && (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="Clear chat"
-                  aria-label="Clear chat"
-                  onClick={() => setMessages([])}
-                >
-                  <Trash2 size={14} />
-                </button>
-              )}
-              <button
-                type="button"
-                className="icon-btn"
-                title="Close chat"
-                aria-label="Close chat"
-                onClick={() => onToggle(false)}
-              >
-                <X size={15} />
-              </button>
             </div>
           </div>
 

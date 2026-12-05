@@ -500,27 +500,61 @@ export function TopologyView({
   const [dragPositions, setDragPositions] = useState<
     Record<string, { x: number; y: number }>
   >({});
+  const [nodeMeasured, setNodeMeasured] = useState<
+    Record<string, { width: number; height: number }>
+  >({});
 
   const nodes = useMemo<FlowNode[]>(
     () =>
       computedNodes.map((n) => {
-        const override = dragPositions[n.id];
-        return override ? { ...n, position: override } : n;
+        const overridePos = dragPositions[n.id];
+        const measured = nodeMeasured[n.id];
+        return {
+          ...n,
+          ...(overridePos ? { position: overridePos } : {}),
+          ...(measured ? { measured } : {}),
+        };
       }),
-    [computedNodes, dragPositions],
+    [computedNodes, dragPositions, nodeMeasured],
   );
 
   const onNodesChange: OnNodesChange<FlowNode> = useCallback((changes) => {
-    const updates: Record<string, { x: number; y: number }> = {};
+    const posUpdates: Record<string, { x: number; y: number }> = {};
+    const dimUpdates: Record<string, { width: number; height: number }> = {};
     let hasPos = false;
+    let hasDim = false;
+
     for (const ch of changes.getByType("position")) {
-      if (ch.position) {
-        updates[ch.id] = { x: ch.position.x, y: ch.position.y };
+      if (
+        ch.position &&
+        Number.isFinite(ch.position.x) &&
+        Number.isFinite(ch.position.y)
+      ) {
+        posUpdates[ch.id] = { x: ch.position.x, y: ch.position.y };
         hasPos = true;
       }
     }
+    for (const ch of changes.getByType("dimensions")) {
+      if (
+        ch.dimensions &&
+        Number.isFinite(ch.dimensions.width) &&
+        Number.isFinite(ch.dimensions.height) &&
+        ch.dimensions.width > 0 &&
+        ch.dimensions.height > 0
+      ) {
+        dimUpdates[ch.id] = {
+          width: ch.dimensions.width,
+          height: ch.dimensions.height,
+        };
+        hasDim = true;
+      }
+    }
+
     if (hasPos) {
-      setDragPositions((prev) => ({ ...prev, ...updates }));
+      setDragPositions((prev) => ({ ...prev, ...posUpdates }));
+    }
+    if (hasDim) {
+      setNodeMeasured((prev) => ({ ...prev, ...dimUpdates }));
     }
   }, []);
 
@@ -1025,7 +1059,13 @@ export function TopologyView({
       <div className="panel flow flow-rich">
         <ReactFlow
           className="dark"
+          style={{ width: "100%", height: "100%" }}
           fitView
+          fitViewOptions={{ padding: 0.28, maxZoom: 1.15 }}
+          minZoom={0.25}
+          maxZoom={2}
+          panOnDrag
+          zoomOnScroll
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
           nodes={nodes}
