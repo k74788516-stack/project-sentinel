@@ -1,0 +1,8 @@
+apis.txt
+*.zip
+*.pdf
+.env.local
+.env*.local
+node_modules
+.next
+coverage
