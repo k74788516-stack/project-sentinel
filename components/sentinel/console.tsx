@@ -58,7 +58,7 @@ const PAGE_DESCRIPTIONS: Record<SentinelPage, string> = {
   "Knowledge Base":
     "Verified postmortem memory automatically populated upon successful recovery verification.",
   "AI Evaluation":
-    "Precision, recall, F1 confusion matrix on labeled scenarios and AI safety compliance auditing.",
+    "Adaption Labs cross-model AI judge, anomaly confusion matrix (precision/recall/F1), and safety auditing.",
   Settings:
     "Workspace SLO thresholds, RBAC operator roster, telemetry webhook security, and baseline recovery.",
 };
@@ -742,7 +742,7 @@ export function SentinelConsole({
               <KnowledgeBaseView onNotify={notify} />
             )}
 
-            {page === "AI Evaluation" && <EvaluationView />}
+            {page === "AI Evaluation" && <EvaluationView onNotify={notify} />}
 
             {page === "Settings" && (
               <SettingsView
@@ -759,7 +759,7 @@ export function SentinelConsole({
               Project Sentinel · Autonomous Operations Intelligence
             </span>
             <span>
-              Supabase RLS <i className="dot" /> Gemini Root-Cause Engine{" "}
+              Supabase RLS <i className="dot" /> Gemini RCA <i className="dot" /> Adaption AI Eval{" "}
               <i className="dot" /> {data.workspace.environment}
             </span>
           </footer>

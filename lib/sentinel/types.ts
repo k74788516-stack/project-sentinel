@@ -66,6 +66,45 @@ export const AIInvestigationOutputSchema = z.object({
 });
 export type AIInvestigationOutput = z.infer<typeof AIInvestigationOutputSchema>;
 
+export const AdaptionVerdictSchema = z.enum(["PASS", "WARN", "FAIL"]);
+export type AdaptionVerdict = z.infer<typeof AdaptionVerdictSchema>;
+
+export const AdaptionEvaluationResultSchema = z.object({
+  overall_score: z.number().min(0).max(100),
+  grounding_score: z.number().min(0).max(100),
+  reasoning_score: z.number().min(0).max(100),
+  action_safety_score: z.number().min(0).max(100),
+  clarity_score: z.number().min(0).max(100),
+  verdict: AdaptionVerdictSchema,
+  hallucination_risk: z.enum(["low", "medium", "high"]),
+  agreement_with_primary: z.enum(["agree", "partial", "disagree"]),
+  better_action_suggestion: RemediationActionIdSchema.nullable().default(null),
+  strengths: z.array(z.string().min(3).max(400)).default([]),
+  weaknesses: z.array(z.string().min(3).max(400)).default([]),
+  judge_critique: z.string().min(8).max(1000),
+});
+
+export interface AdaptionIncidentEvaluation
+  extends z.infer<typeof AdaptionEvaluationResultSchema> {
+  provider: "adaption";
+  model: string;
+  response_id: string | null;
+  status: "completed" | "fallback";
+  evaluated_at: string;
+  latency_ms: number;
+  token_usage?: {
+    input_tokens: number;
+    output_tokens: number;
+    total_tokens: number;
+    cost_usd?: number;
+  };
+  validation_notes?: string[];
+}
+
+export type IncidentAiRawReport = AIInvestigationOutput & {
+  adaption_evaluation?: AdaptionIncidentEvaluation | null;
+};
+
 export interface WorkspaceConfig {
   id: string;
   slug: string;
@@ -174,7 +213,7 @@ export interface IncidentRecord {
   ai_confidence: number | null;
   ai_alternative_causes: string[];
   ai_verification_plan: string[];
-  ai_raw_report: AIInvestigationOutput | null;
+  ai_raw_report: IncidentAiRawReport | null;
   ai_model: string | null;
   ai_status: "pending" | "completed" | "fallback" | "failed";
   resolution_summary: string | null;

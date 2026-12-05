@@ -6,6 +6,8 @@ const SECRET_PATTERNS = [
   /(sb_secret_)[A-Za-z0-9_\-]+/gi,
   /(ghp_|github_pat_)[A-Za-z0-9_\-]+/gi,
   /(vcp_)[A-Za-z0-9_\-]+/gi,
+  /(pt_live_)[A-Za-z0-9_\-]+/gi,
+  /(snt_live_)[A-Za-z0-9_\-]+/gi,
   /(AQ\.Ab8)[A-Za-z0-9._\-]+/gi,
   /(AIza)[A-Za-z0-9_\-]+/gi,
   /(password|secret|token|api_key|apikey)["']?\s*[:=]\s*["']?[^\s"',}]+/gi,

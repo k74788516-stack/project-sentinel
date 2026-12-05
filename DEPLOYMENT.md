@@ -31,6 +31,8 @@ Configure these environment variables in your Vercel Project Settings (Productio
 | `SUPABASE_SECRET_KEY` | Secret (Server-Only) | Workspace onboarding & machine telemetry ingest |
 | `GEMINI_API_KEY` | Secret (Server-Only) | Gemini AI investigation & copilot |
 | `GEMINI_MODEL` | Server | Primary model (`gemini-3.5-flash-lite`) |
+| `ADAPTION_API_KEY` | Secret (Server-Only) | Adaption Labs cross-model AI Judge (`api.prod.adaptionlabs.ai`) |
+| `ADAPTION_MODEL` | Server | Default judge model (`qwen3.8-27b`) |
 | `SENTINEL_INGEST_TOKEN` | Secret (Server-Only) | Machine-to-machine `x-sentinel-ingest-token` header |
 | `SENTINEL_OPERATOR_EMAIL` | Secret (Server-Only) | Provisioned Lead SRE SSO operator email |
 | `SENTINEL_OPERATOR_PASSWORD` | Secret (Server-Only) | Provisioned Lead SRE SSO password |

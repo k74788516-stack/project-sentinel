@@ -36,6 +36,10 @@ export async function GET(req: NextRequest) {
           configured: geminiConfigured,
           model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
         },
+        adaption_evaluator: {
+          configured: Boolean(process.env.ADAPTION_API_KEY?.trim()),
+          model: process.env.ADAPTION_MODEL || "qwen3.8-27b",
+        },
       },
     },
     { status: databaseHealthy ? 200 : 503 },

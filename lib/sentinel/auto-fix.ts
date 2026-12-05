@@ -1,5 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { investigateIncidentWithGemini } from "./ai-investigator";
+import {
+  evaluateBundleWithAdaption,
+  isAdaptionConfigured,
+} from "./adaption-evaluator";
 import type { AnomalyThresholds } from "./anomaly-engine";
 import { loadIncidentBundle } from "./incident-loader";
 import {
@@ -12,6 +16,7 @@ import {
   validateSafeExternalHttpsUrl,
 } from "./ssrf-guard";
 import type {
+  IncidentAiRawReport,
   MonitoredService,
   RemediationActionId,
   WorkspaceConfig,
@@ -118,6 +123,18 @@ export async function runAutoFixWorkflow(params: {
     }
     const spec = ACTION_REGISTRY[chosenActionId];
 
+    const adaptionEvaluation = isAdaptionConfigured()
+      ? await evaluateBundleWithAdaption({
+          bundle,
+          investigation: investigation.report,
+          primaryModel: investigation.model,
+        }).catch(() => null)
+      : null;
+
+    const rawReportToSave: IncidentAiRawReport = adaptionEvaluation
+      ? { ...investigation.report, adaption_evaluation: adaptionEvaluation }
+      : investigation.report;
+
     await supabase
       .from("incidents")
       .update({
@@ -126,7 +143,7 @@ export async function runAutoFixWorkflow(params: {
         ai_confidence: investigation.report.confidence,
         ai_alternative_causes: investigation.report.alternative_causes,
         ai_verification_plan: investigation.report.verification_plan,
-        ai_raw_report: investigation.report,
+        ai_raw_report: rawReportToSave,
         ai_model: investigation.model,
         ai_status: investigation.status,
       })

@@ -44,6 +44,7 @@ export function StatusPill({ text }: { text: string }) {
     key === "approved" ||
     key === "succeeded" ||
     key === "completed" ||
+    key === "pass" ||
     key === "tp" ||
     key === "tn"
       ? "green"
@@ -51,6 +52,7 @@ export function StatusPill({ text }: { text: string }) {
           key === "unhealthy" ||
           key === "failed" ||
           key === "rejected" ||
+          key === "fail" ||
           key === "fp" ||
           key === "fn" ||
           key === "error"

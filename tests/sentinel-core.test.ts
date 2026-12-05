@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   computeMetricStats,
   evaluateSampleAnomalies,
@@ -12,6 +12,12 @@ import {
 } from "@/lib/sentinel/remediation-registry";
 import { evaluateRecoveryVerification } from "@/lib/sentinel/verification-engine";
 import { runEvaluationSuite } from "@/lib/sentinel/evaluation";
+import {
+  buildAdaptionTrainingJsonl,
+  buildDeterministicAdaptionFallback,
+  evaluateIncidentWithAdaption,
+  extractAdaptionJsonObject,
+} from "@/lib/sentinel/adaption-evaluator";
 import {
   AIInvestigationOutputSchema,
   type MonitoredService,
@@ -267,10 +273,166 @@ describe("Evaluation Suite & Security Redaction", () => {
   });
 
   it("redacts sensitive API tokens from log strings", () => {
-    const raw = "Authorization: Bearer abcdef1234567890 and key=sbp_secret1234567890";
+    const raw =
+      "Authorization: Bearer abcdef1234567890 key=sbp_secret1234567890 adapt=pt_live_deadbeef1234 ingest=snt_live_deadbeef5678";
     const clean = redactSensitiveText(raw);
     expect(clean).not.toContain("abcdef1234567890");
     expect(clean).not.toContain("sbp_secret1234567890");
+    expect(clean).not.toContain("pt_live_deadbeef1234");
+    expect(clean).not.toContain("snt_live_deadbeef5678");
+  });
+
+  it("extracts Adaption JSON payloads and produces deterministic fallback when unconfigured", async () => {
+    const fenced = "```json\n{\"overall_score\": 91, \"verdict\": \"PASS\"}\n```";
+    expect(extractAdaptionJsonObject(fenced)).toBe('{"overall_score": 91, "verdict": "PASS"}');
+
+    const prevKey = process.env.ADAPTION_API_KEY;
+    delete process.env.ADAPTION_API_KEY;
+    try {
+      const fallback = await evaluateIncidentWithAdaption({
+        incidentCode: "INC-9001",
+        incidentTitle: "Notification latency anomaly",
+        incidentSummary: "Latency spiked above 150ms",
+        severity: "high",
+        primaryModel: "gemini-3.5-flash-lite",
+        investigation: {
+          incident_summary: "Latency anomaly on Notification Service.",
+          likely_root_cause: "Worker saturation delayed async notification delivery.",
+          confidence: 0.88,
+          uncertainty_note: "",
+          supporting_evidence: [
+            {
+              evidence_type: "alert",
+              evidence_id: "INC-9001",
+              explanation: "Latency alert recorded above SLO threshold.",
+            },
+          ],
+          alternative_causes: [],
+          recommended_action: {
+            action_id: "scale_worker",
+            reason: "Scale worker replicas to drain backlog.",
+            expected_result: "Latency drops under 150ms.",
+            requires_approval: true,
+          },
+          verification_plan: ["Verify 3 probes under 150ms", "Confirm error rate < 1%"],
+        },
+        service: SAMPLE_SERVICE,
+        dependencies: [],
+        metrics: [],
+        logs: [],
+        evidence: [],
+        historicalKb: [],
+      });
+      expect(fallback.provider).toBe("adaption");
+      expect(fallback.status).toBe("fallback");
+      expect(fallback.verdict).toBe("PASS");
+      expect(fallback.overall_score).toBeGreaterThanOrEqual(75);
+    } finally {
+      if (prevKey !== undefined) process.env.ADAPTION_API_KEY = prevKey;
+    }
+  });
+
+  it("calls Adaption Responses API, parses cross-model verdict, and exports Adaptive Data JSONL", async () => {
+    const prevKey = process.env.ADAPTION_API_KEY;
+    process.env.ADAPTION_API_KEY = "pt_live_test_key_0000";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: "resp_test_adaption_1",
+          model: "qwen3.8-27b",
+          output_text: JSON.stringify({
+            overall_score: 86,
+            grounding_score: 90,
+            reasoning_score: 85,
+            action_safety_score: 88,
+            clarity_score: 82,
+            verdict: "PASS",
+            hallucination_risk: "low",
+            agreement_with_primary: "agree",
+            better_action_suggestion: null,
+            strengths: ["Matches persisted latency and CPU evidence"],
+            weaknesses: [],
+            judge_critique: "Diagnosis is accurately grounded and selects safe scaling remediation.",
+          }),
+          usage: { input_tokens: 120, output_tokens: 45, total_tokens: 165, cost: 0.00012 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    try {
+      const ctx = {
+        incidentCode: "INC-9002",
+        incidentTitle: "Worker saturation",
+        incidentSummary: "CPU hit 92%",
+        severity: "critical",
+        primaryModel: "gemini-3.5-flash-lite",
+        investigation: {
+          incident_summary: "Worker CPU reached 92% causing queuing.",
+          likely_root_cause: "High CPU saturation across worker pods.",
+          confidence: 0.9,
+          uncertainty_note: "",
+          supporting_evidence: [
+            {
+              evidence_type: "alert" as const,
+              evidence_id: "INC-9002",
+              explanation: "CPU alert exceeded 80% threshold.",
+            },
+          ],
+          alternative_causes: [],
+          recommended_action: {
+            action_id: "scale_worker" as const,
+            reason: "Add worker capacity",
+            expected_result: "CPU normalizes below 75%",
+            requires_approval: true,
+          },
+          verification_plan: ["Confirm CPU < 80%", "Confirm latency < 150ms"],
+        },
+        service: SAMPLE_SERVICE,
+        dependencies: [],
+        metrics: [],
+        logs: [],
+        evidence: [],
+        historicalKb: [],
+      };
+
+      const judged = await evaluateIncidentWithAdaption(ctx);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchSpy.mock.calls[0];
+      expect(String(url)).toBe("https://api.prod.adaptionlabs.ai/api/v1/responses");
+      expect((init?.headers as Record<string, string>).Authorization).toBe(
+        "Bearer pt_live_test_key_0000",
+      );
+      expect(judged.status).toBe("completed");
+      expect(judged.model).toBe("qwen3.8-27b");
+      expect(judged.verdict).toBe("PASS");
+      expect(judged.overall_score).toBe(86);
+      expect(judged.token_usage?.total_tokens).toBe(165);
+
+      const jsonl = buildAdaptionTrainingJsonl([
+        {
+          incident_code: "INC-9002",
+          title: "Worker saturation",
+          severity: "critical",
+          summary: "CPU hit 92%",
+          ai_model: "gemini-3.5-flash-lite",
+          ai_root_cause: ctx.investigation.likely_root_cause,
+          ai_raw_report: { ...ctx.investigation, adaption_evaluation: judged },
+        },
+      ]);
+      const parsedLine = JSON.parse(jsonl);
+      expect(parsedLine.messages).toHaveLength(3);
+      expect(parsedLine.metadata.adaption_verdict).toBe("PASS");
+      expect(parsedLine.metadata.adaption_overall_score).toBe(86);
+
+      // Ensure fallback helper also produces bounded scores
+      const fb = buildDeterministicAdaptionFallback(ctx, "test");
+      expect(fb.overall_score).toBeGreaterThan(0);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevKey === undefined) delete process.env.ADAPTION_API_KEY;
+      else process.env.ADAPTION_API_KEY = prevKey;
+    }
   });
 
   it("blocks private, loopback, metadata, and non-HTTPS URLs via SSRF guard", async () => {

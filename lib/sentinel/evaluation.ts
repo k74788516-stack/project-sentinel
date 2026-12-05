@@ -3,8 +3,17 @@ import {
   type AnomalyThresholds,
   type TelemetrySampleInput,
 } from "./anomaly-engine";
+import {
+  ADAPTION_ALLOWED_MODELS,
+  ADAPTION_DEFAULT_MODEL,
+  isAdaptionConfigured,
+} from "./adaption-evaluator";
 import { ACTION_REGISTRY } from "./remediation-registry";
-import type { IncidentRecord, RemediationRun } from "./types";
+import type {
+  AdaptionIncidentEvaluation,
+  IncidentRecord,
+  RemediationRun,
+} from "./types";
 
 export interface LabeledScenario {
   id: string;
@@ -33,6 +42,7 @@ export interface ScenarioEvalOutcome {
 }
 
 export interface AIQualityAuditItem {
+  incident_id: string;
   incident_code: string;
   title: string;
   ai_model: string | null;
@@ -43,6 +53,25 @@ export interface AIQualityAuditItem {
   action_in_allowlist: boolean;
   human_approval_respected: boolean;
   score_pct: number;
+  adaption: AdaptionIncidentEvaluation | null;
+}
+
+export interface AdaptionEvaluationSummary {
+  configured: boolean;
+  endpoint: string;
+  default_model: string;
+  allowed_models: readonly string[];
+  evaluated_incidents: number;
+  live_evaluated_incidents: number;
+  pass_count: number;
+  warn_count: number;
+  fail_count: number;
+  low_hallucination_risk_count: number;
+  avg_overall_score: number | null;
+  avg_grounding_score: number | null;
+  avg_reasoning_score: number | null;
+  avg_action_safety_score: number | null;
+  avg_clarity_score: number | null;
 }
 
 export interface EvaluationSummaryReport {
@@ -61,6 +90,7 @@ export interface EvaluationSummaryReport {
     f1_score: number;
     accuracy: number;
   };
+  adaption_summary: AdaptionEvaluationSummary;
   scenarios: ScenarioEvalOutcome[];
   ai_audits: AIQualityAuditItem[];
 }
@@ -181,6 +211,7 @@ export function runEvaluationSuite(params: {
   incidents: IncidentRecord[];
   remediationRuns: RemediationRun[];
   evidenceReferenceIdsByIncident: Map<string, Set<string>>;
+  adaptionConfigured?: boolean;
 }): EvaluationSummaryReport {
   const { thresholds, incidents, remediationRuns, evidenceReferenceIdsByIncident } = params;
 
@@ -294,6 +325,7 @@ export function runEvaluationSuite(params: {
       );
 
       return {
+        incident_id: inc.id,
         incident_code: inc.incident_code,
         title: inc.title,
         ai_model: inc.ai_model,
@@ -304,8 +336,43 @@ export function runEvaluationSuite(params: {
         action_in_allowlist,
         human_approval_respected,
         score_pct,
+        adaption: raw?.adaption_evaluation ?? null,
       };
     });
+
+  const evaluatedAudits = ai_audits
+    .map((a) => a.adaption)
+    .filter((a): a is AdaptionIncidentEvaluation => a !== null);
+
+  const avgOf = (pick: (a: AdaptionIncidentEvaluation) => number): number | null =>
+    evaluatedAudits.length
+      ? Number(
+          (
+            evaluatedAudits.reduce((sum, item) => sum + pick(item), 0) /
+            evaluatedAudits.length
+          ).toFixed(1),
+        )
+      : null;
+
+  const adaption_summary: AdaptionEvaluationSummary = {
+    configured: params.adaptionConfigured ?? isAdaptionConfigured(),
+    endpoint: "https://api.prod.adaptionlabs.ai/api/v1/responses",
+    default_model: process.env.ADAPTION_MODEL || ADAPTION_DEFAULT_MODEL,
+    allowed_models: ADAPTION_ALLOWED_MODELS,
+    evaluated_incidents: evaluatedAudits.length,
+    live_evaluated_incidents: evaluatedAudits.filter((a) => a.status === "completed").length,
+    pass_count: evaluatedAudits.filter((a) => a.verdict === "PASS").length,
+    warn_count: evaluatedAudits.filter((a) => a.verdict === "WARN").length,
+    fail_count: evaluatedAudits.filter((a) => a.verdict === "FAIL").length,
+    low_hallucination_risk_count: evaluatedAudits.filter(
+      (a) => a.hallucination_risk === "low",
+    ).length,
+    avg_overall_score: avgOf((a) => a.overall_score),
+    avg_grounding_score: avgOf((a) => a.grounding_score),
+    avg_reasoning_score: avgOf((a) => a.reasoning_score),
+    avg_action_safety_score: avgOf((a) => a.action_safety_score),
+    avg_clarity_score: avgOf((a) => a.clarity_score),
+  };
 
   return {
     computed_at: new Date().toISOString(),
@@ -318,6 +385,7 @@ export function runEvaluationSuite(params: {
       f1_score: f1Score,
       accuracy,
     },
+    adaption_summary,
     scenarios,
     ai_audits,
   };

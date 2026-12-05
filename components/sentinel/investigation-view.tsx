@@ -452,6 +452,30 @@ export function InvestigationView({
                     </div>
                   )}
 
+                  {report?.adaption_evaluation && (
+                    <div className="code full-width stack">
+                      <div className="panel-head full-width wrap">
+                        <div className="inline">
+                          <StatusPill text={report.adaption_evaluation.verdict} />
+                          <strong>
+                            Adaption AI Judge Audit ({report.adaption_evaluation.overall_score}/100)
+                          </strong>
+                        </div>
+                        <small className="mono muted">
+                          model: {report.adaption_evaluation.model} · hallucination risk:{" "}
+                          {report.adaption_evaluation.hallucination_risk}
+                        </small>
+                      </div>
+                      <p>{report.adaption_evaluation.judge_critique}</p>
+                      <small className="mono muted">
+                        Grounding {report.adaption_evaluation.grounding_score}% · Reasoning{" "}
+                        {report.adaption_evaluation.reasoning_score}% · Action Safety{" "}
+                        {report.adaption_evaluation.action_safety_score}% · Clarity{" "}
+                        {report.adaption_evaluation.clarity_score}%
+                      </small>
+                    </div>
+                  )}
+
                   {inc.ai_alternative_causes?.length > 0 && (
                     <details>
                       <summary>

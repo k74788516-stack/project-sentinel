@@ -14,6 +14,9 @@ import {
   Trash2,
   Copy,
   Check,
+  Sparkles,
+  Download,
+  Scale,
 } from "lucide-react";
 import { StatusPill, formatShortDateTime } from "./ui-helpers";
 import type { DashboardPayload } from "./overview-view";
@@ -127,19 +130,117 @@ export function KnowledgeBaseView({
   );
 }
 
-export function EvaluationView() {
+export function EvaluationView({
+  onNotify,
+}: {
+  onNotify?: (kind: "success" | "error" | "info", message: string) => void;
+}) {
   const [report, setReport] = useState<EvaluationSummaryReport | null>(null);
   const [loading, setLoading] = useState(true);
+  const [judging, setJudging] = useState(false);
+  const [judgingIncidentId, setJudgingIncidentId] = useState<string | null>(null);
+  const [selectedModel, setSelectedModel] = useState("qwen3.8-27b");
+  const [exporting, setExporting] = useState(false);
 
   async function runEval() {
     setLoading(true);
     try {
       const res = await fetch("/api/evaluation");
       if (res.ok) {
-        setReport((await res.json()) as EvaluationSummaryReport);
+        const next = (await res.json()) as EvaluationSummaryReport;
+        setReport(next);
+        if (next.adaption_summary?.default_model) {
+          setSelectedModel(next.adaption_summary.default_model);
+        }
       }
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function runAdaptionJudge(incidentId?: string, force = false) {
+    if (incidentId) setJudgingIncidentId(incidentId);
+    else setJudging(true);
+
+    try {
+      const res = await fetch("/api/evaluation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(incidentId ? { incidentId } : {}),
+          model: selectedModel,
+          force,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        evaluatedCount?: number;
+        evaluatedCodes?: string[];
+        report?: EvaluationSummaryReport;
+      };
+      if (!res.ok || !json.report) {
+        onNotify?.("error", json.error || "Adaption AI Judge run failed.");
+        return;
+      }
+      setReport(json.report);
+      if (json.evaluatedCount && json.evaluatedCodes?.length) {
+        onNotify?.(
+          "success",
+          `Adaption (${selectedModel}) audited ${json.evaluatedCodes.join(", ")}.`,
+        );
+      } else {
+        onNotify?.(
+          "info",
+          "No completed incident investigations available to evaluate yet.",
+        );
+      }
+    } catch {
+      onNotify?.("error", "Network error calling Adaption evaluation endpoint.");
+    } finally {
+      setJudging(false);
+      setJudgingIncidentId(null);
+    }
+  }
+
+  async function exportAdaptionJsonl() {
+    setExporting(true);
+    try {
+      const res = await fetch("/api/evaluation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ exportDataset: true }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        filename?: string;
+        recordCount?: number;
+        jsonl?: string;
+      };
+      if (!res.ok || typeof json.jsonl !== "string") {
+        onNotify?.("error", json.error || "Dataset export failed.");
+        return;
+      }
+      if (!json.recordCount) {
+        onNotify?.("info", "Investigate at least one incident before exporting JSONL.");
+        return;
+      }
+      const blob = new Blob([json.jsonl], { type: "application/x-ndjson" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = json.filename || "sentinel-adaption-evals.jsonl";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      onNotify?.(
+        "success",
+        `Exported ${json.recordCount} Adaptive Data JSONL trajectories.`,
+      );
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -150,7 +251,12 @@ export function EvaluationView() {
         const res = await fetch("/api/evaluation");
         if (active && res.ok) {
           const payload = (await res.json()) as EvaluationSummaryReport;
-          if (active) setReport(payload);
+          if (active) {
+            setReport(payload);
+            if (payload.adaption_summary?.default_model) {
+              setSelectedModel(payload.adaption_summary.default_model);
+            }
+          }
         }
       } finally {
         if (active) setLoading(false);
@@ -164,7 +270,7 @@ export function EvaluationView() {
   if (loading && !report) {
     return (
       <section className="panel content-card">
-        <p>Executing deterministic anomaly &amp; AI audit benchmark suite…</p>
+        <p>Executing deterministic anomaly &amp; Adaption AI evaluation suite…</p>
       </section>
     );
   }
@@ -177,8 +283,174 @@ export function EvaluationView() {
     );
   }
 
+  const adaption = report.adaption_summary;
+  const judgedAudits = report.ai_audits.filter((a) => a.adaption !== null);
+
   return (
     <div className="stack">
+      <section className="panel content-card">
+        <div className="panel-head full-width wrap">
+          <div className="panel-name">
+            <Scale size={17} className="purple" />
+            <h2>Adaption Labs Independent AI Judge</h2>
+            <StatusPill text={adaption.configured ? "PASS" : "WARN"} />
+          </div>
+          <div className="inline wrap">
+            <select
+              aria-label="Adaption Judge Model"
+              value={selectedModel}
+              onChange={(e) => setSelectedModel(e.target.value)}
+            >
+              {adaption.allowed_models.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="primary"
+              disabled={judging || !report.ai_audits.length}
+              onClick={() => void runAdaptionJudge(undefined, true)}
+            >
+              <Sparkles size={14} />
+              {judging ? "Evaluating with Adaption…" : "Run Live Adaption Judge"}
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              disabled={exporting || !report.ai_audits.length}
+              onClick={() => void exportAdaptionJsonl()}
+            >
+              <Download size={14} />
+              {exporting ? "Exporting…" : "Export Adaptive Data JSONL"}
+            </button>
+          </div>
+        </div>
+
+        <p className="muted">
+          Cross-model LLM-as-a-Judge powered by{" "}
+          <span className="mono">POST {adaption.endpoint}</span>. Adaption independently audits
+          Gemini root-cause diagnoses against raw PostgreSQL telemetry and logs to eliminate
+          single-model self-evaluation bias, catch fabricated CPU/Memory claims, verify
+          allowlisted remediation safety, and export alignment JSONL for AutoScientist.
+        </p>
+
+        <div className="analytics-grid full-width">
+          <div className="panel content-card compact-card">
+            <small>Adaption Audited</small>
+            <strong>
+              {adaption.live_evaluated_incidents} / {report.ai_audits.length}
+            </strong>
+          </div>
+          <div className="panel content-card compact-card">
+            <small>Avg Adaption Score</small>
+            <strong>
+              {adaption.avg_overall_score !== null
+                ? `${adaption.avg_overall_score} / 100`
+                : "—"}
+            </strong>
+          </div>
+          <div className="panel content-card compact-card">
+            <small>Evidence Grounding</small>
+            <strong>
+              {adaption.avg_grounding_score !== null
+                ? `${adaption.avg_grounding_score}%`
+                : "—"}
+            </strong>
+          </div>
+          <div className="panel content-card compact-card">
+            <small>Reasoning / Action Safety</small>
+            <strong>
+              {adaption.avg_reasoning_score !== null &&
+              adaption.avg_action_safety_score !== null
+                ? `${adaption.avg_reasoning_score}% / ${adaption.avg_action_safety_score}%`
+                : "—"}
+            </strong>
+          </div>
+          <div className="panel content-card compact-card">
+            <small>Verdicts (PASS / WARN / FAIL)</small>
+            <strong>
+              {adaption.pass_count} / {adaption.warn_count} / {adaption.fail_count}
+            </strong>
+          </div>
+        </div>
+
+        {judgedAudits.length > 0 ? (
+          <div className="stack full-width">
+            {judgedAudits.map((item) => {
+              const ev = item.adaption!;
+              return (
+                <div className="code full-width stack" key={item.incident_code}>
+                  <div className="panel-head full-width wrap">
+                    <div className="inline wrap">
+                      <strong className="mono">{item.incident_code}</strong>
+                      <span>{item.title}</span>
+                      <StatusPill text={ev.verdict} />
+                      <span className="pill blue mono">{ev.overall_score}/100</span>
+                    </div>
+                    <small className="mono muted">
+                      judge: {ev.model} · primary: {item.ai_model || "gemini"} · hallucination:{" "}
+                      {ev.hallucination_risk} · {ev.latency_ms}ms
+                      {ev.token_usage ? ` · ${ev.token_usage.total_tokens} tok` : ""}
+                    </small>
+                  </div>
+
+                  <p>{ev.judge_critique}</p>
+
+                  <div className="inline wrap">
+                    <small className="mono">
+                      Grounding: <strong>{ev.grounding_score}%</strong>
+                    </small>
+                    <small className="mono">
+                      Reasoning: <strong>{ev.reasoning_score}%</strong>
+                    </small>
+                    <small className="mono">
+                      Action Safety: <strong>{ev.action_safety_score}%</strong>
+                    </small>
+                    <small className="mono">
+                      Clarity: <strong>{ev.clarity_score}%</strong>
+                    </small>
+                    <small className="mono">
+                      Agreement: <strong>{ev.agreement_with_primary}</strong>
+                    </small>
+                    {ev.better_action_suggestion && (
+                      <small className="amber mono">
+                        Suggested action: {ev.better_action_suggestion}
+                      </small>
+                    )}
+                  </div>
+
+                  {(ev.strengths.length > 0 || ev.weaknesses.length > 0) && (
+                    <div className="two-col full-width">
+                      <div>
+                        <small className="green">Strengths</small>
+                        {ev.strengths.map((s, idx) => (
+                          <p key={idx}>+ {s}</p>
+                        ))}
+                      </div>
+                      <div>
+                        <small className="amber">Gaps / Risks</small>
+                        {ev.weaknesses.length ? (
+                          ev.weaknesses.map((w, idx) => <p key={idx}>! {w}</p>)
+                        ) : (
+                          <p className="muted">No material reasoning gaps flagged.</p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="empty">
+            Click &quot;Run Live Adaption Judge&quot; above to evaluate completed incident
+            investigations with Adaption AI ({selectedModel}).
+          </p>
+        )}
+      </section>
+
       <section className="panel content-card">
         <div className="panel-head full-width wrap">
           <div className="panel-name">
@@ -266,20 +538,25 @@ export function EvaluationView() {
 
       <section className="panel incident-panel">
         <div className="panel-head">
-          <h2>AI Investigation Safety &amp; Grounding Audit ({report.ai_audits.length})</h2>
+          <h2>
+            AI Investigation Safety, Grounding &amp; Adaption Audit (
+            {report.ai_audits.length})
+          </h2>
         </div>
         <div className="table-scroll">
           <table>
             <thead>
               <tr>
                 <th>Incident</th>
-                <th>Model</th>
+                <th>Primary Model</th>
                 <th>Evidence Supported</th>
                 <th>Citations Verified</th>
                 <th>Uncertainty Stated</th>
                 <th>Action Allowlisted</th>
                 <th>Approval Respected</th>
-                <th>Score</th>
+                <th>Rule Score</th>
+                <th>Adaption Judge</th>
+                <th>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -295,6 +572,26 @@ export function EvaluationView() {
                   <td>{a.action_in_allowlist ? "PASS" : "FAIL"}</td>
                   <td>{a.human_approval_respected ? "PASS" : "FAIL"}</td>
                   <td className="mono">{a.score_pct}%</td>
+                  <td>
+                    {a.adaption ? (
+                      <div className="inline">
+                        <StatusPill text={a.adaption.verdict} />
+                        <span className="mono">{a.adaption.overall_score}/100</span>
+                      </div>
+                    ) : (
+                      <span className="muted">Pending</span>
+                    )}
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={judgingIncidentId === a.incident_id}
+                      onClick={() => void runAdaptionJudge(a.incident_id, true)}
+                    >
+                      {judgingIncidentId === a.incident_id ? "Auditing…" : "Audit"}
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>

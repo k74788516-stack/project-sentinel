@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ingestServiceTelemetry } from "@/lib/sentinel/telemetry-ingest";
 import { loadIncidentBundle } from "@/lib/sentinel/incident-loader";
 import { investigateIncidentWithGemini } from "@/lib/sentinel/ai-investigator";
+import { evaluateBundleWithAdaption } from "@/lib/sentinel/adaption-evaluator";
 import {
   applyControlledRemediationEffect,
   validateActionAllowlist,
@@ -123,6 +124,15 @@ describe.skipIf(!HAS_LIVE_ENV)(
       });
       expect(["completed", "fallback"]).toContain(aiRes.status);
 
+      const adaptionJudge = await evaluateBundleWithAdaption({
+        bundle: bundle!,
+        investigation: aiRes.report,
+        primaryModel: aiRes.model,
+      });
+      expect(adaptionJudge).toBeTruthy();
+      expect(["completed", "fallback"]).toContain(adaptionJudge!.status);
+      expect(adaptionJudge!.overall_score).toBeGreaterThanOrEqual(0);
+
       const actionId = aiRes.report.recommended_action.action_id as RemediationActionId;
       const allowCheck = validateActionAllowlist(actionId, bundle!.service);
       expect(allowCheck.valid).toBe(true);
@@ -196,6 +206,6 @@ describe.skipIf(!HAS_LIVE_ENV)(
         p_operator_name: "Alex Morgan",
       });
       expect(resetRes.error).toBeNull();
-    });
+    }, 60_000);
   },
 );

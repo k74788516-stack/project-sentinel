@@ -26,3 +26,13 @@ Project Sentinel integrates Google Gemini exclusively inside server-side Next.js
 3. **Citation Verification**: Cited `evidence_id` values are cross-checked against the actual UUIDs/codes supplied in the prompt. If a model cites an unknown ID, unverified entries are filtered out, primary verified evidence is re-attached, and `confidence` is capped (`<= 0.55`) with an explicit `uncertainty_note`.
 4. **Graceful Deterministic Fallback**: If the Gemini API fails or returns malformed output, `buildFallbackInvestigation()` produces a deterministic diagnosis clearly labeled `ai_status: "fallback"` and `model: "deterministic-fallback-v1"`, keeping monitoring and recovery operational without misrepresenting fallback output as LLM output.
 5. **Interactive SRE Copilot (`POST /api/incidents/[id]/assistant`)**: Answers operator questions strictly from the active incident's verified logs, metrics, dependencies, and Knowledge Base context.
+
+---
+
+## Cross-Model AI Quality Judge (Adaption Labs API)
+
+To fulfill responsible AI governance and eliminate self-evaluation bias ("LLM grading itself"), Project Sentinel pairs Google Gemini RCA with an **independent Adaption Labs evaluator** (`lib/sentinel/adaption-evaluator.ts`, using `process.env.ADAPTION_API_KEY`):
+
+- **Endpoint**: `POST https://api.prod.adaptionlabs.ai/api/v1/responses` (server-side only; `pt_live_...` token is never exposed to the browser and is explicitly scrubbed from error logs).
+- **Independent Judge Models**: `qwen3.8-27b` primary with ordered fallbacks (`deepseek-v4-flash`, `gemma-4-26b-a4b-it`, `glm-5.3-flash`), switchable directly in the **AI Evaluation** tab.
+- **Persisted Audit Output**: Stores Adaption's `PASS`/`WARN`/`FAIL` verdict, `0–100` rubric scores (`grounding_score`, `reasoning_score`, `action_safety_score`, `clarity_score`), `hallucination_risk`, critique, and safer action suggestion inside `incidents.ai_raw_report.adaption_evaluation` + `audit_logs` (`ADAPTION_EVALUATION_COMPLETED`), and supports **Adaptive Data JSONL** export for continuous model alignment.

@@ -3,11 +3,18 @@ import { getWorkspaceSession } from "@/lib/supabase/server";
 import { loadIncidentBundle } from "@/lib/sentinel/incident-loader";
 import { investigateIncidentWithGemini } from "@/lib/sentinel/ai-investigator";
 import {
+  evaluateBundleWithAdaption,
+  isAdaptionConfigured,
+} from "@/lib/sentinel/adaption-evaluator";
+import {
   ACTION_REGISTRY,
   validateActionAllowlist,
 } from "@/lib/sentinel/remediation-registry";
 import { checkRateLimit } from "@/lib/sentinel/rate-limit";
 import { safeErrorResponse } from "@/lib/sentinel/security";
+import type { IncidentAiRawReport } from "@/lib/sentinel/types";
+
+export const maxDuration = 60;
 
 export async function POST(
   req: NextRequest,
@@ -78,6 +85,18 @@ export async function POST(
   const nextStatus =
     bundle.incident.status === "RESOLVED" ? "RESOLVED" : "AWAITING_APPROVAL";
 
+  const adaptionEvaluation = isAdaptionConfigured()
+    ? await evaluateBundleWithAdaption({
+        bundle,
+        investigation: investigation.report,
+        primaryModel: investigation.model,
+      }).catch(() => null)
+    : null;
+
+  const rawReportToSave: IncidentAiRawReport = adaptionEvaluation
+    ? { ...investigation.report, adaption_evaluation: adaptionEvaluation }
+    : investigation.report;
+
   await supabase
     .from("incidents")
     .update({
@@ -86,7 +105,7 @@ export async function POST(
       ai_confidence: investigation.report.confidence,
       ai_alternative_causes: investigation.report.alternative_causes,
       ai_verification_plan: investigation.report.verification_plan,
-      ai_raw_report: investigation.report,
+      ai_raw_report: rawReportToSave,
       ai_model: investigation.model,
       ai_status: investigation.status,
     })
