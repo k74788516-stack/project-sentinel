@@ -162,9 +162,14 @@ export function Sidebar({
 
         <div className="sidebar-bottom">
           <div className="engine">
-            <div className="inline">
-              <i className={`status-dot ${dotClass}`} />
-              Sentinel Engine
+            <div className="engine-head">
+              <div className="inline">
+                <i className={`status-dot ${dotClass}`} />
+                <span>Sentinel Engine</span>
+              </div>
+              <span className={`signal ${dotClass}`} aria-hidden="true">
+                ▂▃▅▂▆▄
+              </span>
             </div>
             <small>
               {healthLevel === "healthy"
@@ -173,9 +178,6 @@ export function Sidebar({
                   ? "Critical incident active"
                   : "Service degradation detected"}
             </small>
-            <span className="signal" aria-hidden="true">
-              ▂▃▅▂▆▄▇▃▅
-            </span>
           </div>
 
           <div className="profile-row">

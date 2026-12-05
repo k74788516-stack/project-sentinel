@@ -336,22 +336,33 @@ footer span,
 .engine {
   position: relative;
   overflow: hidden;
-  padding: 11px 12px;
+  padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 7px;
   margin: 12px 0 14px;
   background: var(--card);
   font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.engine-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 .engine small {
   font-size: 10px;
+  line-height: 1.35;
+  display: block;
 }
 .signal {
-  position: absolute;
-  right: 8px;
-  bottom: 9px;
-  color: #5ea389;
+  font-size: 10px;
+  line-height: 1;
   letter-spacing: 1px;
+  opacity: 0.85;
+  flex-shrink: 0;
 }
 .profile {
   width: 100%;
