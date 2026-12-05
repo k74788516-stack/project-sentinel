@@ -1,0 +1,536 @@
+"use client";
+
+import { useId, useState } from "react";
+import {
+  Activity,
+  ShieldAlert,
+  Gauge,
+  AlertOctagon,
+  ShieldCheck,
+  Timer,
+  TrendingUp,
+  Clock3,
+  ChartNoAxesCombined,
+  Radio,
+  ArrowUpRight,
+  Sparkles,
+  History,
+} from "lucide-react";
+import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts";
+import { ChartContainer, ChartTooltipContent } from "@/components/ui/chart";
+import { StatusPill, formatUtcTime, type SentinelPage } from "./ui-helpers";
+import type {
+  AuditLogEntry,
+  IncidentRecord,
+  MonitoredService,
+} from "@/lib/sentinel/types";
+
+export interface DashboardPayload {
+  workspace: {
+    id: string;
+    slug: string;
+    name: string;
+    environment: "production" | "staging";
+    cpu_warning_threshold: number;
+    memory_warning_threshold: number;
+    latency_warning_threshold_ms: number;
+    error_rate_warning_threshold: number;
+    auto_investigate: boolean;
+  };
+  operator: {
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+  };
+  team: Array<{ id: string; display_name: string; email: string; role: string }>;
+  kpis: {
+    availabilityPct: number;
+    activeIncidents: number;
+    criticalIncidents: number;
+    avgResponseMs: number;
+    errorRatePct: number;
+    successfulRecoveries: number;
+    totalExecutions: number;
+    mttrMinutes: number;
+    monitoredServices: number;
+    healthyServices: number;
+  };
+  services: MonitoredService[];
+  dependencies: Array<{
+    id: string;
+    source_service_id: string;
+    target_service_id: string;
+    dependency_type: string;
+    criticality: string;
+  }>;
+  chartSeries: Array<{
+    time: string;
+    CPU: number;
+    Memory: number;
+    Latency: number;
+    Errors: number;
+    Throughput: number;
+  }>;
+  incidents: IncidentRecord[];
+  alerts: Array<{
+    id: string;
+    service_id: string;
+    incident_id: string | null;
+    metric_name: string;
+    observed_value: number;
+    threshold_value: number;
+    z_score: number;
+    severity: string;
+    status: string;
+    title: string;
+    triggered_at: string;
+  }>;
+  remediationRuns: Array<{
+    id: string;
+    incident_id: string;
+    service_id: string;
+    action_id: string;
+    reason: string;
+    expected_result: string;
+    risk_level: string;
+    idempotency_key: string;
+    approval_status: string;
+    execution_status: string;
+    verification_status: string;
+    before_metrics: Record<string, number> | null;
+    after_metrics: Record<string, number> | null;
+    verification_checks: Array<{
+      sample: number;
+      healthy: boolean;
+      latency_ms: number;
+      cpu_pct: number;
+      memory_pct: number;
+      error_rate_pct: number;
+      reason?: string;
+    }>;
+    verification_summary: string | null;
+    created_by: string;
+    executed_at: string | null;
+    verified_at: string | null;
+    created_at: string;
+  }>;
+  auditLogs: AuditLogEntry[];
+  aiOperationsSummary: {
+    health_status: string;
+    most_critical_incident: string;
+    recent_recovery_activity: string;
+    operational_risk: string;
+  };
+}
+
+export function OverviewView({
+  data,
+  rangeHours,
+  onChangeRange,
+  onSelectService,
+  onSelectIncident,
+  onNavigate,
+}: {
+  data: DashboardPayload;
+  rangeHours: number;
+  onChangeRange: (h: number) => void;
+  onSelectService: (s: MonitoredService) => void;
+  onSelectIncident: (inc: IncidentRecord) => void;
+  onNavigate: (p: SentinelPage) => void;
+}) {
+  const [tab, setTab] = useState(0);
+  const chartId = useId().replace(/:/g, "");
+
+  const metricTabs = [
+    { label: "CPU & Memory", keys: ["CPU", "Memory"], unit: "%" },
+    { label: "Response Time", keys: ["Latency"], unit: " ms" },
+    { label: "Error Rate", keys: ["Errors"], unit: "%" },
+    { label: "Request Volume", keys: ["Throughput"], unit: " req/s" },
+  ];
+  const activeTab = metricTabs[tab];
+
+  const kpiCards = [
+    {
+      label: "Service Availability",
+      val: String(data.kpis.availabilityPct),
+      unit: "%",
+      foot: `${data.kpis.healthyServices}/${data.kpis.monitoredServices} services healthy`,
+      color: data.kpis.availabilityPct >= 99.5 ? "green" : "amber",
+      icon: Activity,
+    },
+    {
+      label: "Active Incidents",
+      val: String(data.kpis.activeIncidents),
+      unit: "",
+      foot: `${data.kpis.criticalIncidents} critical severity`,
+      color: data.kpis.activeIncidents > 0 ? "amber" : "green",
+      icon: ShieldAlert,
+    },
+    {
+      label: "Avg Response Time",
+      val: String(data.kpis.avgResponseMs),
+      unit: "ms",
+      foot: `SLO threshold ${data.workspace.latency_warning_threshold_ms}ms`,
+      color:
+        data.kpis.avgResponseMs > data.workspace.latency_warning_threshold_ms
+          ? "amber"
+          : "blue",
+      icon: Gauge,
+    },
+    {
+      label: "Fleet Error Rate",
+      val: String(data.kpis.errorRatePct),
+      unit: "%",
+      foot: `Alert threshold ${data.workspace.error_rate_warning_threshold}%`,
+      color:
+        data.kpis.errorRatePct >= data.workspace.error_rate_warning_threshold
+          ? "red"
+          : "teal",
+      icon: AlertOctagon,
+    },
+    {
+      label: "Verified Recoveries",
+      val: String(data.kpis.successfulRecoveries),
+      unit: "",
+      foot: `${data.kpis.totalExecutions} total remediations run`,
+      color: "purple",
+      icon: ShieldCheck,
+    },
+    {
+      label: "Mean Time to Recovery",
+      val: data.kpis.mttrMinutes > 0 ? String(data.kpis.mttrMinutes) : "—",
+      unit: data.kpis.mttrMinutes > 0 ? "m" : "",
+      foot: "Measured from detection to verification",
+      color: "teal",
+      icon: Timer,
+    },
+  ];
+
+  const activeIncidents = data.incidents.filter(
+    (i) => i.status !== "RESOLVED",
+  );
+
+  return (
+    <div className="stack">
+      {/* 6 KPI Cards */}
+      <div className="stats">
+        {kpiCards.map((k, idx) => {
+          const Icon = k.icon;
+          const pts = data.chartSeries
+            .slice(-16)
+            .map((pt, j, arr) => {
+              const raw =
+                idx === 2
+                  ? pt.Latency / 5
+                  : idx === 3
+                    ? pt.Errors * 10
+                    : pt.CPU / 4;
+              const y = Math.max(4, Math.min(26, 26 - raw));
+              return `${(j * 156) / Math.max(1, arr.length - 1)},${y.toFixed(1)}`;
+            })
+            .join(" ");
+
+          return (
+            <div className={`stat ${k.color}`} key={k.label}>
+              <div className="stat-icon">
+                <Icon size={15} />
+              </div>
+              <div className="stat-label">{k.label}</div>
+              <strong>
+                {k.val}
+                {k.unit && <small>{k.unit}</small>}
+              </strong>
+              <div className="spark">
+                <svg viewBox="0 0 156 30" preserveAspectRatio="none" aria-hidden="true">
+                  <polyline
+                    points={pts || "0,18 156,18"}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </svg>
+              </div>
+              <div className="stat-foot">
+                <TrendingUp size={11} />
+                <span>{k.foot}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Main Grid: Performance Monitoring + Infrastructure Health */}
+      <div className="overview-grid">
+        <section className="panel metrics">
+          <div className="panel-head">
+            <div className="panel-name">
+              <ChartNoAxesCombined />
+              <h2>Performance Monitoring</h2>
+            </div>
+            <label className="range">
+              <Clock3 size={13} />
+              <select
+                aria-label="Metrics time range"
+                value={rangeHours}
+                onChange={(e) => onChangeRange(Number(e.target.value))}
+              >
+                <option value={1}>Last 1 hour</option>
+                <option value={6}>Last 6 hours</option>
+                <option value={24}>Last 24 hours</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="metric-tabs">
+            {metricTabs.map((t, i) => (
+              <button
+                type="button"
+                key={t.label}
+                aria-pressed={tab === i}
+                className={tab === i ? "selected" : ""}
+                onClick={() => setTab(i)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="legend">
+            {activeTab.keys.map((n, i) => (
+              <span key={n}>
+                <i style={{ background: `var(--chart-${i + 1})` }} />
+                {n}
+              </span>
+            ))}
+          </div>
+
+          <ChartContainer
+            className="main-chart"
+            config={Object.fromEntries(
+              activeTab.keys.map((n, i) => [
+                n,
+                { label: n, color: `var(--chart-${i + 1})` },
+              ]),
+            )}
+          >
+            <AreaChart
+              data={data.chartSeries}
+              margin={{ top: 6, right: 9, left: -12, bottom: 1 }}
+            >
+              <defs>
+                {activeTab.keys.map((n, i) => (
+                  <linearGradient key={n} id={`${chartId}-${n}`} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={`var(--chart-${i + 1})`} stopOpacity={0.28} />
+                    <stop offset="100%" stopColor={`var(--chart-${i + 1})`} stopOpacity={0.015} />
+                  </linearGradient>
+                ))}
+              </defs>
+              <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
+              <XAxis dataKey="time" minTickGap={30} tickLine={false} axisLine={false} tickMargin={8} />
+              <YAxis
+                tickLine={false}
+                axisLine={false}
+                tickMargin={6}
+                domain={tab === 0 ? [0, 100] : [0, "auto"]}
+              />
+              <Tooltip content={<ChartTooltipContent />} />
+              {activeTab.keys.map((n, i) => (
+                <Area
+                  key={n}
+                  type="monotone"
+                  dataKey={n}
+                  unit={activeTab.unit}
+                  stroke={`var(--chart-${i + 1})`}
+                  fill={`url(#${chartId}-${n})`}
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                />
+              ))}
+            </AreaChart>
+          </ChartContainer>
+        </section>
+
+        <section className="panel service-panel">
+          <div className="panel-head">
+            <div className="panel-name">
+              <Radio />
+              <h2>Infrastructure Health</h2>
+            </div>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => onNavigate("Services")}
+            >
+              Fleet <ArrowUpRight size={14} />
+            </button>
+          </div>
+          <div className="services">
+            {data.services.map((s) => (
+              <button
+                type="button"
+                className="service-row"
+                key={s.id}
+                onClick={() => onSelectService(s)}
+              >
+                <i
+                  className={`status-dot ${
+                    s.status === "healthy"
+                      ? "green"
+                      : s.status === "unhealthy"
+                        ? "red"
+                        : s.status === "recovering"
+                          ? "teal"
+                          : "amber"
+                  }`}
+                />
+                <span className="service-name-col">{s.name}</span>
+                <small>{Math.round(s.cpu_pct)}% CPU</small>
+                <small>{Math.round(s.latency_ms)} ms</small>
+              </button>
+            ))}
+          </div>
+          <div className="service-foot">
+            <i className="status-dot green" /> {data.kpis.healthyServices} healthy
+            <i className="status-dot amber" />{" "}
+            {data.kpis.monitoredServices - data.kpis.healthyServices} degraded/unhealthy
+          </div>
+        </section>
+      </div>
+
+      {/* Active Incidents Table */}
+      <section className="panel incident-panel">
+        <div className="panel-head">
+          <div className="panel-name">
+            <ShieldAlert />
+            <h2>Active &amp; Recent Incidents</h2>
+            <span className="count">{data.incidents.length}</span>
+          </div>
+          <button
+            type="button"
+            className="text-btn"
+            onClick={() => onNavigate("Incidents")}
+          >
+            All incidents <ArrowUpRight size={14} />
+          </button>
+        </div>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Incident</th>
+                <th>Severity</th>
+                <th>Affected Service</th>
+                <th>Lifecycle Status</th>
+                <th>AI Analysis</th>
+                <th>Detected</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(activeIncidents.length ? activeIncidents : data.incidents)
+                .slice(0, 6)
+                .map((inc) => (
+                  <tr key={inc.id} onClick={() => onSelectIncident(inc)}>
+                    <td>
+                      <span className="incident-title">{inc.title}</span>
+                      <small className="mono block muted">{inc.incident_code}</small>
+                    </td>
+                    <td>
+                      <StatusPill text={inc.severity} />
+                    </td>
+                    <td>{inc.service_name}</td>
+                    <td>
+                      <StatusPill text={inc.status} />
+                    </td>
+                    <td>
+                      <StatusPill text={inc.ai_status} />
+                    </td>
+                    <td className="mono">{formatUtcTime(inc.detected_at)}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+          {data.incidents.length === 0 && (
+            <p className="empty">No incidents recorded in this workspace.</p>
+          )}
+        </div>
+      </section>
+
+      {/* Bottom 2-column row: Recent Activity Timeline + AI Operations Summary */}
+      <div className="two-col">
+        <section className="panel content-card">
+          <div className="panel-head full-width">
+            <div className="panel-name">
+              <History />
+              <h2>Recent Operations Activity</h2>
+            </div>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => onNavigate("Observability")}
+            >
+              Audit stream <ArrowUpRight size={14} />
+            </button>
+          </div>
+          <div className="timeline-list">
+            {data.auditLogs.slice(0, 7).map((evt) => (
+              <div className="timeline-item" key={evt.id}>
+                <div className="timeline-meta">
+                  <StatusPill text={evt.event_type} />
+                  <small className="mono">{formatUtcTime(evt.created_at)}</small>
+                </div>
+                <p>{evt.summary}</p>
+                <small className="muted">Actor: {evt.actor_name}</small>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="panel content-card">
+          <div className="panel-head full-width">
+            <div className="panel-name">
+              <Sparkles className="purple" />
+              <h2>AI Operations Summary</h2>
+            </div>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => onNavigate("AI Investigation")}
+            >
+              Investigation Center <ArrowUpRight size={14} />
+            </button>
+          </div>
+          <div className="info-grid">
+            <div>
+              <small>Fleet Posture</small>
+              <b>{data.aiOperationsSummary.health_status}</b>
+            </div>
+            <div>
+              <small>Critical Priority</small>
+              <b>{data.aiOperationsSummary.most_critical_incident}</b>
+            </div>
+            <div>
+              <small>Recovery Status</small>
+              <b>{data.aiOperationsSummary.recent_recovery_activity}</b>
+            </div>
+            <div>
+              <small>Operational Risk</small>
+              <b>{data.aiOperationsSummary.operational_risk}</b>
+            </div>
+          </div>
+          {activeIncidents[0] && (
+            <button
+              type="button"
+              className="primary"
+              onClick={() => onSelectIncident(activeIncidents[0])}
+            >
+              <Sparkles size={14} />
+              Triage {activeIncidents[0].incident_code}
+            </button>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

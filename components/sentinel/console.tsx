@@ -1,0 +1,706 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  Activity,
+  ArrowUpRight,
+  Clock3,
+  Radio,
+  RotateCcw,
+  Search,
+  Zap,
+} from "lucide-react";
+import { Terrain } from "@/components/terrain";
+import { AuthGate } from "./auth-gate";
+import { Sidebar, Topbar } from "./shell";
+import { OverviewView, type DashboardPayload } from "./overview-view";
+import { ServicesView } from "./services-view";
+import { IncidentsView } from "./incidents-view";
+import { InvestigationView } from "./investigation-view";
+import { RecoveryView } from "./recovery-view";
+import { ObservabilityView, TopologyView } from "./observability-view";
+import {
+  EvaluationView,
+  KnowledgeBaseView,
+  SettingsView,
+} from "./knowledge-eval-view";
+import {
+  Modal,
+  SENTINEL_PAGES,
+  StatusPill,
+  ToastBanner,
+  formatUtcTime,
+  type SentinelPage,
+  type ToastNotice,
+} from "./ui-helpers";
+import {
+  FAULT_SCENARIOS,
+  type FaultScenarioId,
+} from "@/lib/sentinel/fault-scenarios";
+
+const PAGE_DESCRIPTIONS: Record<SentinelPage, string> = {
+  Overview:
+    "Autonomous operations fleet health, real-time telemetry, correlated incidents, and recovery readiness.",
+  Services:
+    "Per-service SLO metrics, live HTTP health probing, dependency context, and release telemetry.",
+  Incidents:
+    "Correlated incident lifecycle queue with 14-section root-cause, evidence, remediation, and audit dossiers.",
+  "AI Investigation":
+    "Gemini-powered evidence-grounded root-cause analysis and read-only SRE operations copilot.",
+  "Recovery Center":
+    "Allowlisted self-healing workflows with human approval gates, idempotent execution, and 3-sample verification.",
+  Observability:
+    "PostgreSQL-backed metrics explorer, structured log search, threshold alerts, and immutable audit stream.",
+  "Topology Map":
+    "Interactive dependency graph highlighting service blast radius and degraded call paths.",
+  "Knowledge Base":
+    "Verified postmortem memory automatically populated upon successful recovery verification.",
+  "AI Evaluation":
+    "Precision, recall, F1 confusion matrix on labeled scenarios and AI safety compliance auditing.",
+  Settings:
+    "Workspace SLO thresholds, RBAC operator roster, telemetry webhook security, and baseline recovery.",
+};
+
+const pageSlug = (p: string) => p.toLowerCase().replaceAll(" ", "-");
+
+export function SentinelConsole({
+  initialAuthenticated,
+}: {
+  initialAuthenticated: boolean;
+}) {
+  const [authenticated, setAuthenticated] = useState(initialAuthenticated);
+  const [page, setPage] = useState<SentinelPage>("Overview");
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileMenu, setMobileMenu] = useState(false);
+  const [rangeHours, setRangeHours] = useState(6);
+  const [data, setData] = useState<DashboardPayload | null>(null);
+  const [loading, setLoading] = useState(initialAuthenticated);
+
+  const [selectedServiceId, setSelectedServiceId] = useState<string | null>(null);
+  const [selectedIncidentId, setSelectedIncidentId] = useState<string>("");
+  const [incidentDetailOpen, setIncidentDetailOpen] = useState(false);
+
+  const [modal, setModal] = useState<"" | "search" | "notifications" | "inject">(
+    "",
+  );
+  const [searchQuery, setSearchQuery] = useState("");
+  const [toast, setToast] = useState<ToastNotice | null>(null);
+
+  // Fault injection console state
+  const [scenarioId, setScenarioId] = useState<FaultScenarioId>("high_cpu");
+  const [targetServiceSlug, setTargetServiceSlug] = useState("background-worker");
+  const [persistentFault, setPersistentFault] = useState(false);
+  const [injecting, setInjecting] = useState(false);
+  const [resetting, setResetting] = useState(false);
+
+  const notify = useCallback(
+    (kind: ToastNotice["kind"], message: string) => {
+      const id = Date.now();
+      setToast({ id, kind, message });
+      setTimeout(() => {
+        setToast((cur) => (cur?.id === id ? null : cur));
+      }, 6500);
+    },
+    [],
+  );
+
+  const refreshDashboard = useCallback(
+    async (hoursOverride?: number) => {
+      const hrs = hoursOverride ?? rangeHours;
+      try {
+        const res = await fetch(`/api/dashboard?hours=${hrs}`, {
+          cache: "no-store",
+        });
+        if (res.status === 401) {
+          setAuthenticated(false);
+          setData(null);
+          setLoading(false);
+          return;
+        }
+        if (!res.ok) {
+          setLoading(false);
+          return;
+        }
+        const payload = (await res.json()) as DashboardPayload;
+        setAuthenticated(true);
+        setData(payload);
+        setLoading(false);
+        setSelectedIncidentId((cur) => {
+          if (cur && payload.incidents.some((i) => i.id === cur)) return cur;
+          const active = payload.incidents.find((i) => i.status !== "RESOLVED");
+          return active?.id || payload.incidents[0]?.id || "";
+        });
+        setSelectedServiceId((cur) => {
+          if (cur && payload.services.some((s) => s.id === cur)) return cur;
+          return payload.services[0]?.id || null;
+        });
+      } catch {
+        setLoading(false);
+      }
+    },
+    [rangeHours],
+  );
+
+  useEffect(() => {
+    if (!authenticated) return;
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch(`/api/dashboard?hours=${rangeHours}`, {
+          cache: "no-store",
+        });
+        if (!active) return;
+        if (res.status === 401) {
+          setAuthenticated(false);
+          setData(null);
+          setLoading(false);
+          return;
+        }
+        if (!res.ok) {
+          setLoading(false);
+          return;
+        }
+        const payload = (await res.json()) as DashboardPayload;
+        if (!active) return;
+        setAuthenticated(true);
+        setData(payload);
+        setLoading(false);
+        setSelectedIncidentId((cur) => {
+          if (cur && payload.incidents.some((i) => i.id === cur)) return cur;
+          const openInc = payload.incidents.find((i) => i.status !== "RESOLVED");
+          return openInc?.id || payload.incidents[0]?.id || "";
+        });
+        setSelectedServiceId((cur) => {
+          if (cur && payload.services.some((s) => s.id === cur)) return cur;
+          return payload.services[0]?.id || null;
+        });
+      } catch {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [authenticated, rangeHours]);
+
+  useEffect(() => {
+    const syncHash = () => {
+      const hash = location.hash.slice(1);
+      const matched = SENTINEL_PAGES.find((p) => pageSlug(p) === hash);
+      if (matched) setPage(matched);
+    };
+    syncHash();
+    window.addEventListener("hashchange", syncHash);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchQuery("");
+        setModal("search");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      window.removeEventListener("hashchange", syncHash);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
+  function navigate(next: SentinelPage) {
+    setPage(next);
+    location.hash = pageSlug(next);
+    setModal("");
+    setMobileMenu(false);
+    if (next !== "Incidents") {
+      setIncidentDetailOpen(false);
+    }
+  }
+
+  function openIncidentDetail(id: string) {
+    setSelectedIncidentId(id);
+    setIncidentDetailOpen(true);
+    setPage("Incidents");
+    location.hash = pageSlug("Incidents");
+    setModal("");
+  }
+
+  async function signOut() {
+    await fetch("/api/auth/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "signout" }),
+    });
+    setAuthenticated(false);
+    setData(null);
+  }
+
+  async function runFaultInjection(e: React.FormEvent) {
+    e.preventDefault();
+    setInjecting(true);
+    try {
+      const res = await fetch("/api/telemetry/fault-inject", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scenarioId,
+          serviceSlug: targetServiceSlug,
+          persistentFault,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        serviceName?: string;
+        incident?: {
+          incidentId: string;
+          incidentCode: string;
+          alertsCreated: number;
+        } | null;
+      };
+      if (!res.ok) {
+        notify("error", json.error || "Fault injection failed.");
+        return;
+      }
+
+      setModal("");
+      await refreshDashboard();
+
+      if (json.incident) {
+        notify(
+          "info",
+          `Fault injected on ${json.serviceName}: correlated ${json.incident.alertsCreated} alert(s) into ${json.incident.incidentCode}.`,
+        );
+        openIncidentDetail(json.incident.incidentId);
+      } else {
+        notify("success", `Telemetry injected into ${json.serviceName}.`);
+      }
+    } finally {
+      setInjecting(false);
+    }
+  }
+
+  async function restoreBaseline() {
+    setResetting(true);
+    try {
+      const res = await fetch("/api/telemetry/reset", { method: "POST" });
+      if (!res.ok) {
+        notify("error", "Baseline restore failed.");
+        return;
+      }
+      await refreshDashboard();
+      notify("success", "Restored clean operational baseline across all services.");
+    } finally {
+      setResetting(false);
+    }
+  }
+
+  if (!authenticated) {
+    return (
+      <AuthGate
+        onAuthenticated={() => {
+          setAuthenticated(true);
+          void refreshDashboard();
+        }}
+      />
+    );
+  }
+
+  if (!data || loading) {
+    return (
+      <main aria-label="Loading Project Sentinel" className="stack">
+        <div className="panel content-card">
+          <div className="eyebrow">PROJECT SENTINEL</div>
+          <h1>Connecting to operations control plane…</h1>
+        </div>
+        <div className="stats">
+          {Array.from({ length: 6 }, (_, i) => (
+            <div key={i} className="panel h-32 animate-pulse" />
+          ))}
+        </div>
+      </main>
+    );
+  }
+
+  const healthLevel: "healthy" | "degraded" | "critical" =
+    data.kpis.criticalIncidents > 0 ||
+    data.services.some((s) => s.status === "unhealthy")
+      ? "critical"
+      : data.kpis.activeIncidents > 0 ||
+          data.services.some((s) => s.status !== "healthy")
+        ? "degraded"
+        : "healthy";
+
+  const activeNotifications = data.incidents.filter(
+    (i) => i.status !== "RESOLVED",
+  );
+
+  return (
+    <div className={`app-shell ${collapsed ? "collapsed" : ""}`}>
+      <ToastBanner toast={toast} dismiss={() => setToast(null)} />
+
+      <Sidebar
+        page={page}
+        go={navigate}
+        collapsed={collapsed}
+        collapse={() => setCollapsed(!collapsed)}
+        mobile={mobileMenu}
+        hide={() => setMobileMenu(false)}
+        activeCount={data.kpis.activeIncidents}
+        operatorName={data.operator.name}
+        operatorRole={data.operator.role}
+        workspaceName={data.workspace.name}
+        environment={data.workspace.environment}
+        healthLevel={healthLevel}
+        onSignOut={() => void signOut()}
+      />
+
+      <div className="main-shell">
+        <Topbar
+          page={page}
+          openModal={(m) => {
+            if (m === "profile") {
+              navigate("Settings");
+            } else {
+              setSearchQuery("");
+              setModal(m as "search" | "notifications" | "inject");
+            }
+          }}
+          menu={() => setMobileMenu(true)}
+          operatorName={data.operator.name}
+          environment={data.workspace.environment}
+          healthLevel={healthLevel}
+          hasNotifications={activeNotifications.length > 0}
+        />
+
+        <main>
+          <section
+            className={`hero ${page !== "Overview" ? "sub-hero" : ""}`}
+          >
+            <Terrain />
+            <div className="hero-copy">
+              <div className="eyebrow">
+                <i className="tiny-bars" />
+                {page === "Overview"
+                  ? "AUTONOMOUS OPERATIONS CONTROL PLANE"
+                  : `SENTINEL · ${data.workspace.name.toUpperCase()}`}
+              </div>
+              <h1>
+                {page === "Overview" ? "Project Sentinel" : page}
+                <span className="period">.</span>
+              </h1>
+              <p>{PAGE_DESCRIPTIONS[page]}</p>
+            </div>
+
+            {page === "Overview" && (
+              <div className="hero-tools">
+                <span className="live">
+                  <i
+                    className={`status-dot ${
+                      healthLevel === "critical"
+                        ? "red"
+                        : healthLevel === "degraded"
+                          ? "amber"
+                          : "green"
+                    }`}
+                  />
+                  TELEMETRY PIPELINE LIVE
+                </span>
+                <div className="inline">
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={resetting}
+                    onClick={() => void restoreBaseline()}
+                  >
+                    <RotateCcw size={13} />
+                    {resetting ? "Restoring…" : "Restore Baseline"}
+                  </button>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => setModal("inject")}
+                  >
+                    <Zap size={14} />
+                    Inject Fault
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
+          <div className="page-content">
+            {page === "Overview" && (
+              <>
+                <div className="section-line">
+                  <h2>System Overview</h2>
+                  <span>
+                    <Clock3 size={12} />
+                    PostgreSQL + Gemini · {data.workspace.environment.toUpperCase()}
+                  </span>
+                </div>
+                <OverviewView
+                  data={data}
+                  rangeHours={rangeHours}
+                  onChangeRange={(h) => setRangeHours(h)}
+                  onSelectService={(svc) => {
+                    setSelectedServiceId(svc.id);
+                    navigate("Services");
+                  }}
+                  onSelectIncident={(inc) => openIncidentDetail(inc.id)}
+                  onNavigate={navigate}
+                />
+              </>
+            )}
+
+            {page === "Services" && (
+              <ServicesView
+                services={data.services}
+                selectedServiceId={selectedServiceId}
+                onSelectServiceId={setSelectedServiceId}
+                onRefreshDashboard={() => refreshDashboard()}
+                onNotify={notify}
+                onOpenIncident={openIncidentDetail}
+              />
+            )}
+
+            {page === "Incidents" && (
+              <IncidentsView
+                incidents={data.incidents}
+                selectedIncidentId={selectedIncidentId}
+                detailOpen={incidentDetailOpen}
+                onOpenDetail={openIncidentDetail}
+                onCloseDetail={() => setIncidentDetailOpen(false)}
+                onNavigate={navigate}
+                onRefreshDashboard={() => refreshDashboard()}
+                onNotify={notify}
+              />
+            )}
+
+            {page === "AI Investigation" && (
+              <InvestigationView
+                incidents={data.incidents}
+                selectedIncidentId={selectedIncidentId}
+                onSelectIncidentId={setSelectedIncidentId}
+                onRefreshDashboard={() => refreshDashboard()}
+                onNavigate={navigate}
+                onNotify={notify}
+              />
+            )}
+
+            {page === "Recovery Center" && (
+              <RecoveryView
+                data={data}
+                selectedIncidentId={selectedIncidentId}
+                onSelectIncidentId={setSelectedIncidentId}
+                onRefreshDashboard={() => refreshDashboard()}
+                onNavigate={navigate}
+                onNotify={notify}
+              />
+            )}
+
+            {page === "Observability" && (
+              <ObservabilityView
+                data={data}
+                onOpenIncident={openIncidentDetail}
+              />
+            )}
+
+            {page === "Topology Map" && (
+              <TopologyView
+                data={data}
+                onSelectService={(svc) => {
+                  setSelectedServiceId(svc.id);
+                  navigate("Services");
+                }}
+              />
+            )}
+
+            {page === "Knowledge Base" && (
+              <KnowledgeBaseView onNotify={notify} />
+            )}
+
+            {page === "AI Evaluation" && <EvaluationView />}
+
+            {page === "Settings" && (
+              <SettingsView
+                data={data}
+                onRefreshDashboard={() => refreshDashboard()}
+                onNotify={notify}
+              />
+            )}
+          </div>
+
+          <footer>
+            <span>
+              <Activity size={13} />
+              Project Sentinel · Autonomous Operations Intelligence
+            </span>
+            <span>
+              Supabase RLS <i className="dot" /> Gemini Root-Cause Engine{" "}
+              <i className="dot" /> {data.workspace.environment}
+            </span>
+          </footer>
+        </main>
+      </div>
+
+      {/* Global Modals */}
+      {modal === "inject" && (
+        <Modal
+          title="Chaos & Fault Injection Engine"
+          close={() => setModal("")}
+        >
+          <form className="stack" onSubmit={runFaultInjection}>
+            <p>
+              Inject controlled anomalous metric samples and error logs directly into the
+              production telemetry pipeline to verify anomaly detection, correlation,
+              Gemini RCA, and recovery execution.
+            </p>
+
+            <label className="field">
+              Failure Scenario
+              <select
+                value={scenarioId}
+                onChange={(e) => {
+                  const id = e.target.value as FaultScenarioId;
+                  setScenarioId(id);
+                  setTargetServiceSlug(FAULT_SCENARIOS[id].defaultServiceSlug);
+                }}
+              >
+                {(Object.keys(FAULT_SCENARIOS) as FaultScenarioId[]).map((k) => (
+                  <option key={k} value={k}>
+                    {FAULT_SCENARIOS[k].label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <small className="muted">
+              {FAULT_SCENARIOS[scenarioId].description}
+            </small>
+
+            <label className="field">
+              Target Microservice
+              <select
+                value={targetServiceSlug}
+                onChange={(e) => setTargetServiceSlug(e.target.value)}
+              >
+                {data.services.map((s) => (
+                  <option key={s.id} value={s.slug}>
+                    {s.name} ({s.active_version})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={persistentFault}
+                onChange={(e) => setPersistentFault(e.target.checked)}
+              />
+              <span>
+                Simulate persistent release regression (tests failed verification &amp;
+                rollback escalation)
+              </span>
+            </label>
+
+            <button type="submit" className="primary" disabled={injecting}>
+              <Zap size={14} />
+              {injecting
+                ? "Ingesting telemetry & correlating…"
+                : "Inject Fault & Trigger Detection"}
+            </button>
+          </form>
+        </Modal>
+      )}
+
+      {modal === "notifications" && (
+        <Modal
+          title={`Active Operational Notifications (${activeNotifications.length})`}
+          close={() => setModal("")}
+        >
+          <div className="stack">
+            {activeNotifications.map((inc) => (
+              <button
+                type="button"
+                className="result"
+                key={inc.id}
+                onClick={() => openIncidentDetail(inc.id)}
+              >
+                <Radio size={15} />
+                <span>
+                  {inc.title}
+                  <small>
+                    {inc.incident_code} · {inc.service_name} ·{" "}
+                    {formatUtcTime(inc.detected_at)}
+                  </small>
+                </span>
+                <StatusPill text={inc.status} />
+                <ArrowUpRight size={14} />
+              </button>
+            ))}
+            {!activeNotifications.length && (
+              <p className="empty">All workspace incidents are currently resolved.</p>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {modal === "search" && (
+        <Modal title="Command Search" close={() => setModal("")}>
+          <div className="stack">
+            <input
+              autoFocus
+              aria-label="Search workspace"
+              placeholder="Search views, services, or incidents…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            <div className="search-results">
+              {[
+                ...SENTINEL_PAGES.map((p) => ({
+                  kind: "page" as const,
+                  id: p,
+                  label: p,
+                })),
+                ...data.services.map((s) => ({
+                  kind: "service" as const,
+                  id: s.id,
+                  label: `${s.name} (${s.status})`,
+                })),
+                ...data.incidents.map((i) => ({
+                  kind: "incident" as const,
+                  id: i.id,
+                  label: `${i.incident_code} · ${i.title}`,
+                })),
+              ]
+                .filter((x) =>
+                  x.label.toLowerCase().includes(searchQuery.toLowerCase()),
+                )
+                .map((x) => (
+                  <button
+                    type="button"
+                    className="result"
+                    key={`${x.kind}-${x.id}`}
+                    onClick={() => {
+                      if (x.kind === "page") navigate(x.id);
+                      else if (x.kind === "incident") openIncidentDetail(x.id);
+                      else {
+                        setSelectedServiceId(x.id);
+                        navigate("Services");
+                      }
+                    }}
+                  >
+                    <Search size={14} />
+                    <span>{x.label}</span>
+                    <ArrowUpRight size={13} />
+                  </button>
+                ))}
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

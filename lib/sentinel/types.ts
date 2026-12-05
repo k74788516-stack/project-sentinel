@@ -1,0 +1,259 @@
+import { z } from "zod";
+
+export const IncidentStatusSchema = z.enum([
+  "DETECTED",
+  "INVESTIGATING",
+  "AWAITING_APPROVAL",
+  "EXECUTING",
+  "VERIFYING",
+  "RESOLVED",
+  "FAILED",
+]);
+export type IncidentStatus = z.infer<typeof IncidentStatusSchema>;
+
+export const SeveritySchema = z.enum(["critical", "high", "medium", "low"]);
+export type Severity = z.infer<typeof SeveritySchema>;
+
+export const ServiceStatusSchema = z.enum([
+  "healthy",
+  "degraded",
+  "unhealthy",
+  "recovering",
+]);
+export type ServiceStatus = z.infer<typeof ServiceStatusSchema>;
+
+export const RemediationActionIdSchema = z.enum([
+  "restart_service",
+  "scale_worker",
+  "rollback_release",
+  "recycle_connection_pool",
+  "drain_unhealthy_node",
+]);
+export type RemediationActionId = z.infer<typeof RemediationActionIdSchema>;
+
+export const EvidenceTypeSchema = z.enum([
+  "metric",
+  "log",
+  "alert",
+  "dependency",
+  "historical_kb",
+  "probe",
+]);
+export type EvidenceType = z.infer<typeof EvidenceTypeSchema>;
+
+export const AIInvestigationOutputSchema = z.object({
+  incident_summary: z.string().min(12).max(1500),
+  likely_root_cause: z.string().min(10).max(1500),
+  confidence: z.number().min(0).max(1),
+  uncertainty_note: z.string().max(600).optional().default(""),
+  supporting_evidence: z
+    .array(
+      z.object({
+        evidence_type: EvidenceTypeSchema,
+        evidence_id: z.string().min(1),
+        explanation: z.string().min(5).max(800),
+      }),
+    )
+    .min(1),
+  alternative_causes: z.array(z.string().min(3).max(500)).default([]),
+  recommended_action: z.object({
+    action_id: RemediationActionIdSchema,
+    reason: z.string().min(8).max(800),
+    expected_result: z.string().min(8).max(800),
+    requires_approval: z.boolean(),
+  }),
+  verification_plan: z.array(z.string().min(4).max(300)).min(2).max(8),
+});
+export type AIInvestigationOutput = z.infer<typeof AIInvestigationOutputSchema>;
+
+export interface WorkspaceConfig {
+  id: string;
+  slug: string;
+  name: string;
+  environment: "production" | "staging";
+  cpu_warning_threshold: number;
+  memory_warning_threshold: number;
+  latency_warning_threshold_ms: number;
+  error_rate_warning_threshold: number;
+  auto_investigate: boolean;
+}
+
+export interface MonitoredService {
+  id: string;
+  workspace_id: string;
+  slug: string;
+  name: string;
+  tier: string;
+  endpoint_url: string | null;
+  status: ServiceStatus;
+  availability: number;
+  latency_ms: number;
+  cpu_pct: number;
+  memory_pct: number;
+  error_rate_pct: number;
+  throughput_rps: number;
+  replica_count: number;
+  active_version: string;
+  previous_stable_version: string;
+  last_checked_at: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface ServiceDependency {
+  id: string;
+  source_service_id: string;
+  target_service_id: string;
+  dependency_type: string;
+  criticality: string;
+}
+
+export interface MetricSample {
+  id: string;
+  workspace_id: string;
+  service_id: string;
+  recorded_at: string;
+  latency_ms: number;
+  cpu_pct: number;
+  memory_pct: number;
+  error_rate_pct: number;
+  throughput_rps: number;
+  is_anomalous: boolean;
+  anomaly_score: number;
+  source: string;
+}
+
+export interface LogEntry {
+  id: string;
+  workspace_id: string;
+  service_id: string;
+  incident_id: string | null;
+  level: "DEBUG" | "INFO" | "WARN" | "ERROR" | "CRITICAL";
+  message: string;
+  request_id: string;
+  trace_id: string;
+  metadata: Record<string, unknown>;
+  logged_at: string;
+}
+
+export interface AlertRecord {
+  id: string;
+  workspace_id: string;
+  service_id: string;
+  incident_id: string | null;
+  fingerprint: string;
+  metric_name: string;
+  observed_value: number;
+  threshold_value: number;
+  baseline_mean: number;
+  z_score: number;
+  severity: Severity;
+  status: "open" | "acknowledged" | "resolved" | "suppressed";
+  title: string;
+  details: Record<string, unknown>;
+  triggered_at: string;
+  resolved_at: string | null;
+}
+
+export interface IncidentRecord {
+  id: string;
+  workspace_id: string;
+  incident_code: string;
+  service_id: string;
+  service_name?: string;
+  title: string;
+  severity: Severity;
+  status: IncidentStatus;
+  assigned_to: string;
+  summary: string;
+  ai_root_cause: string | null;
+  ai_confidence: number | null;
+  ai_alternative_causes: string[];
+  ai_verification_plan: string[];
+  ai_raw_report: AIInvestigationOutput | null;
+  ai_model: string | null;
+  ai_status: "pending" | "completed" | "fallback" | "failed";
+  resolution_summary: string | null;
+  mttr_seconds: number | null;
+  detected_at: string;
+  resolved_at: string | null;
+}
+
+export interface IncidentEvidence {
+  id: string;
+  incident_id: string;
+  evidence_type: EvidenceType;
+  reference_id: string;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface RemediationRun {
+  id: string;
+  workspace_id: string;
+  incident_id: string;
+  service_id: string;
+  action_id: RemediationActionId;
+  reason: string;
+  expected_result: string;
+  risk_level: "low" | "moderate" | "high";
+  idempotency_key: string;
+  approval_status: "pending" | "approved" | "rejected";
+  execution_status: "pending" | "running" | "succeeded" | "failed";
+  verification_status: "pending" | "verifying" | "passed" | "failed";
+  before_metrics: Record<string, number> | null;
+  after_metrics: Record<string, number> | null;
+  verification_checks: Array<{
+    sample: number;
+    healthy: boolean;
+    latency_ms: number;
+    cpu_pct: number;
+    memory_pct: number;
+    error_rate_pct: number;
+  }>;
+  verification_summary: string | null;
+  created_by: string;
+  executed_at: string | null;
+  verified_at: string | null;
+  created_at: string;
+}
+
+export interface ApprovalRecord {
+  id: string;
+  remediation_run_id: string;
+  incident_id: string;
+  decision: "approved" | "rejected";
+  operator_user_id: string;
+  operator_name: string;
+  operator_email: string;
+  comment: string | null;
+  decided_at: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  workspace_id: string;
+  incident_id: string | null;
+  remediation_run_id: string | null;
+  actor_id: string | null;
+  actor_name: string;
+  event_type: string;
+  summary: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface KnowledgeBaseEntry {
+  id: string;
+  workspace_id: string;
+  incident_id: string | null;
+  service_name: string;
+  problem_pattern: string;
+  root_cause: string;
+  remediation_action: string;
+  verification_outcome: string;
+  resolution_seconds: number;
+  evidence_tags: string[];
+  created_at: string;
+}

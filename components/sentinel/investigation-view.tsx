@@ -1,0 +1,410 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  Sparkles,
+  ArrowRight,
+  Send,
+  Database,
+  ShieldCheck,
+  AlertTriangle,
+  BookOpen,
+} from "lucide-react";
+import { StatusPill, formatUtcTime, type SentinelPage } from "./ui-helpers";
+import type { IncidentBundle } from "@/lib/sentinel/incident-loader";
+import type { IncidentRecord } from "@/lib/sentinel/types";
+
+interface CopilotTurn {
+  id: string;
+  question: string;
+  answer: string;
+  model: string;
+  status: string;
+}
+
+export function InvestigationView({
+  incidents,
+  selectedIncidentId,
+  onSelectIncidentId,
+  onRefreshDashboard,
+  onNavigate,
+  onNotify,
+}: {
+  incidents: IncidentRecord[];
+  selectedIncidentId: string;
+  onSelectIncidentId: (id: string) => void;
+  onRefreshDashboard: () => Promise<void>;
+  onNavigate: (p: SentinelPage) => void;
+  onNotify: (kind: "success" | "error" | "info", message: string) => void;
+}) {
+  const [bundle, setBundle] = useState<IncidentBundle | null>(null);
+  const [running, setRunning] = useState(false);
+  const [question, setQuestion] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [turns, setTurns] = useState<CopilotTurn[]>([]);
+
+  useEffect(() => {
+    if (!selectedIncidentId) return;
+    let active = true;
+    (async () => {
+      const res = await fetch(`/api/incidents/${encodeURIComponent(selectedIncidentId)}`);
+      if (active && res.ok) {
+        const payload = (await res.json()) as IncidentBundle;
+        if (active) setBundle(payload);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [selectedIncidentId]);
+
+  async function runGeminiRca() {
+    if (!selectedIncidentId) return;
+    setRunning(true);
+    try {
+      const res = await fetch(
+        `/api/incidents/${encodeURIComponent(selectedIncidentId)}/investigate`,
+        { method: "POST" },
+      );
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        investigation?: { model: string; status: string };
+        bundle?: IncidentBundle;
+      };
+      if (!res.ok) {
+        onNotify("error", json.error || "Investigation failed.");
+        return;
+      }
+      if (json.bundle) setBundle(json.bundle);
+      onNotify(
+        "success",
+        `Gemini investigation finished (${json.investigation?.model}, status: ${json.investigation?.status}).`,
+      );
+      await onRefreshDashboard();
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function askCopilot(promptText: string) {
+    const clean = promptText.trim();
+    if (!clean || !selectedIncidentId) return;
+    setAsking(true);
+    try {
+      const res = await fetch(
+        `/api/incidents/${encodeURIComponent(selectedIncidentId)}/assistant`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: clean }),
+        },
+      );
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        answer?: string;
+        model?: string;
+        status?: string;
+      };
+      if (!res.ok || !json.answer) {
+        onNotify("error", json.error || "Copilot request failed.");
+        return;
+      }
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: `${selectedIncidentId}-${Date.now()}`,
+          question: clean,
+          answer: json.answer!,
+          model: json.model || "gemini",
+          status: json.status || "completed",
+        },
+      ]);
+      setQuestion("");
+    } finally {
+      setAsking(false);
+    }
+  }
+
+  const inc = bundle?.incident;
+  const report = inc?.ai_raw_report;
+
+  return (
+    <div className="stack">
+      {/* Context Selector + Trigger */}
+      <section className="panel content-card">
+        <div className="panel-head full-width wrap">
+          <label className="context-select">
+            <span>Target Incident</span>
+            <select
+              value={selectedIncidentId}
+              onChange={(e) => onSelectIncidentId(e.target.value)}
+            >
+              {incidents.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.incident_code} · {r.title} ({r.status})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="inline">
+            <button
+              type="button"
+              className="primary"
+              disabled={running || !selectedIncidentId}
+              onClick={runGeminiRca}
+            >
+              <Sparkles size={14} />
+              {running
+                ? "Analyzing telemetry with Gemini…"
+                : inc?.ai_status === "pending"
+                  ? "Run AI Root-Cause Investigation"
+                  : "Re-run Gemini Investigation"}
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => onNavigate("Recovery Center")}
+            >
+              Review Remediation Plan <ArrowRight size={14} />
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {bundle && inc && (
+        <>
+          {/* Clear separation: Raw Verified Evidence vs AI Interpretation */}
+          <div className="two-col">
+            <section className="panel content-card">
+              <div className="eyebrow">
+                <Database size={12} /> RAW VERIFIED TELEMETRY &amp; LOGS (OBSERVED FACTS)
+              </div>
+              <h2>
+                {inc.incident_code} · {bundle.service.name}
+              </h2>
+              <p>{inc.summary}</p>
+              <div className="info-grid">
+                <div>
+                  <small>Observed Latency</small>
+                  <b>{Math.round(bundle.service.latency_ms)} ms</b>
+                </div>
+                <div>
+                  <small>Observed CPU / Mem</small>
+                  <b>
+                    {Math.round(bundle.service.cpu_pct)}% /{" "}
+                    {Math.round(bundle.service.memory_pct)}%
+                  </b>
+                </div>
+                <div>
+                  <small>Error Rate</small>
+                  <b>{bundle.service.error_rate_pct}%</b>
+                </div>
+                <div>
+                  <small>Correlated Alerts</small>
+                  <b>{bundle.alerts.length}</b>
+                </div>
+              </div>
+
+              <strong>Cited Evidence Records ({bundle.evidence.length})</strong>
+              <div className="stack full-width">
+                {bundle.evidence.slice(0, 6).map((ev) => (
+                  <div className="code" key={ev.id}>
+                    <div className="inline">
+                      <StatusPill text={ev.evidence_type} />
+                      <small className="mono muted">{ev.reference_id.slice(0, 14)}</small>
+                    </div>
+                    <div>{ev.title}</div>
+                    <small className="muted">{ev.summary}</small>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="panel content-card">
+              <div className="eyebrow">
+                <Sparkles size={12} /> AI STRUCTURED ENGINEERING REPORT (HYPOTHESIS)
+              </div>
+              {inc.ai_status === "pending" ? (
+                <div className="stack full-width">
+                  <p>
+                    AI root-cause analysis has not been run for {inc.incident_code} yet.
+                    Click <strong>Run AI Root-Cause Investigation</strong> to invoke Gemini
+                    against verified telemetry, logs, dependencies, and Knowledge Base
+                    precedents.
+                  </p>
+                </div>
+              ) : (
+                <div className="stack full-width">
+                  <div className="inline">
+                    <StatusPill text={inc.ai_status} />
+                    <span className="mono muted">model: {inc.ai_model}</span>
+                    <span className="mono purple">
+                      confidence:{" "}
+                      {inc.ai_confidence !== null
+                        ? `${Math.round(inc.ai_confidence * 100)}%`
+                        : "—"}
+                    </span>
+                  </div>
+
+                  <h3>{inc.ai_root_cause}</h3>
+                  {report?.incident_summary && <p>{report.incident_summary}</p>}
+
+                  {report?.uncertainty_note && (
+                    <div className="notice">
+                      <AlertTriangle size={14} />
+                      <span>{report.uncertainty_note}</span>
+                    </div>
+                  )}
+
+                  {report?.recommended_action && (
+                    <div className="code">
+                      <div className="inline">
+                        <ShieldCheck size={14} className="green" />
+                        <strong>
+                          Allowlisted Recommendation:{" "}
+                          {report.recommended_action.action_id}
+                        </strong>
+                      </div>
+                      <p>{report.recommended_action.reason}</p>
+                      <small className="muted">
+                        Expected impact: {report.recommended_action.expected_result}
+                      </small>
+                    </div>
+                  )}
+
+                  {inc.ai_verification_plan?.length > 0 && (
+                    <div className="stack full-width">
+                      <strong>Verification Plan</strong>
+                      {inc.ai_verification_plan.map((step, i) => (
+                        <div className="code" key={i}>
+                          {i + 1}. {step}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {inc.ai_alternative_causes?.length > 0 && (
+                    <details>
+                      <summary>
+                        Alternative Hypotheses ({inc.ai_alternative_causes.length})
+                      </summary>
+                      {inc.ai_alternative_causes.map((alt, i) => (
+                        <p key={i}>• {alt}</p>
+                      ))}
+                    </details>
+                  )}
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* Historical Knowledge Base Precedents + Real Gemini SRE Copilot */}
+          <div className="two-col">
+            <section className="panel content-card">
+              <div className="panel-name">
+                <BookOpen size={16} />
+                <h3>Historical Knowledge Base Context</h3>
+              </div>
+              {bundle.historicalKb.slice(0, 3).map((kb) => (
+                <div className="code full-width" key={kb.id}>
+                  <div className="inline">
+                    <StatusPill text={kb.remediation_action} />
+                    <small className="mono">{kb.resolution_seconds}s MTTR</small>
+                  </div>
+                  <strong>{kb.service_name}: {kb.problem_pattern}</strong>
+                  <p>{kb.root_cause}</p>
+                </div>
+              ))}
+              {!bundle.historicalKb.length && (
+                <p className="muted">No historical Knowledge Base entries yet.</p>
+              )}
+            </section>
+
+            <section className="panel content-card">
+              <div className="eyebrow">
+                <Sparkles size={12} /> GEMINI SRE COPILOT (READ-ONLY GROUNDED Q&amp;A)
+              </div>
+              <p>
+                Ask questions grounded strictly in {inc.incident_code} metrics, logs,
+                and dependency telemetry.
+              </p>
+
+              <div className="inline">
+                {[
+                  "What evidence confirms the root cause?",
+                  "Which downstream services are impacted?",
+                  "What happens if we execute the recommended action?",
+                ].map((preset) => (
+                  <button
+                    type="button"
+                    key={preset}
+                    className="secondary"
+                    disabled={asking}
+                    onClick={() => askCopilot(preset)}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+
+              <div className="chat-history">
+                {turns.map((t) => (
+                  <div key={t.id}>
+                    <b>{t.question}</b>
+                    <p>{t.answer}</p>
+                    <small className="mono purple">
+                      {t.model} · {t.status} · {inc.incident_code}
+                    </small>
+                  </div>
+                ))}
+              </div>
+
+              <form
+                className="composer"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void askCopilot(question);
+                }}
+              >
+                <input
+                  aria-label="Ask SRE Copilot"
+                  placeholder={`Ask Gemini about ${inc.incident_code}…`}
+                  value={question}
+                  onChange={(e) => setQuestion(e.target.value)}
+                  maxLength={600}
+                />
+                <button
+                  type="submit"
+                  className="primary"
+                  disabled={asking || !question.trim()}
+                >
+                  <Send size={15} />
+                  {asking ? "Thinking…" : "Ask"}
+                </button>
+              </form>
+            </section>
+          </div>
+
+          <section className="panel content-card">
+            <h3>Correlated Logs Stream ({bundle.logs.length})</h3>
+            <div className="stack full-width">
+              {bundle.logs.slice(0, 6).map((l) => (
+                <div className="log-entry" key={l.id}>
+                  <div className="log-row-static">
+                    <small className="mono">{formatUtcTime(l.logged_at)}</small>
+                    <StatusPill text={l.level} />
+                    <span>{l.message}</span>
+                    <small className="mono muted">{l.trace_id}</small>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </>
+      )}
+    </div>
+  );
+}

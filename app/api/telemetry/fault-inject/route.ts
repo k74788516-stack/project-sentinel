@@ -1,0 +1,128 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { getWorkspaceSession } from "@/lib/supabase/server";
+import {
+  FAULT_SCENARIOS,
+  FaultScenarioIdSchema,
+} from "@/lib/sentinel/fault-scenarios";
+import { ingestServiceTelemetry } from "@/lib/sentinel/telemetry-ingest";
+import { checkRateLimit } from "@/lib/sentinel/rate-limit";
+import { safeErrorResponse } from "@/lib/sentinel/security";
+import type { MonitoredService } from "@/lib/sentinel/types";
+
+const FaultInjectSchema = z.object({
+  scenarioId: FaultScenarioIdSchema,
+  serviceSlug: z.string().trim().min(1).max(80).optional(),
+  persistentFault: z.boolean().optional().default(false),
+});
+
+export async function POST(req: NextRequest) {
+  const session = await getWorkspaceSession(req.headers.get("x-workspace-id"));
+  if (!session) {
+    return safeErrorResponse(401, "Authentication required.", "UNAUTHORIZED");
+  }
+  if (!session.canOperate) {
+    return safeErrorResponse(403, "Operator role required for fault injection.", "FORBIDDEN");
+  }
+
+  const rl = checkRateLimit(`fault:${session.user.id}`, 30, 60_000);
+  if (!rl.allowed) {
+    return safeErrorResponse(429, "Fault injection rate limit exceeded.", "RATE_LIMITED");
+  }
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return safeErrorResponse(400, "Invalid JSON payload.", "INVALID_JSON");
+  }
+
+  const parsed = FaultInjectSchema.safeParse(body);
+  if (!parsed.success) {
+    return safeErrorResponse(400, "Invalid fault scenario parameters.", "VALIDATION_ERROR");
+  }
+
+  const scenario = FAULT_SCENARIOS[parsed.data.scenarioId];
+  const targetSlug = parsed.data.serviceSlug || scenario.defaultServiceSlug;
+  const { supabase, workspace, member } = session;
+
+  const { data: serviceRow } = await supabase
+    .from("monitored_services")
+    .select("*")
+    .eq("workspace_id", workspace.id)
+    .eq("slug", targetSlug)
+    .maybeSingle();
+
+  if (!serviceRow) {
+    return safeErrorResponse(404, "Target service not found in workspace.", "NOT_FOUND");
+  }
+
+  const service = serviceRow as MonitoredService;
+
+  if (parsed.data.persistentFault) {
+    const bumpedVersion =
+      service.active_version === "v4.1.0" ? "v4.1.2-canary" : `${service.active_version}-rc1`;
+    await supabase
+      .from("monitored_services")
+      .update({
+        previous_stable_version: service.active_version,
+        active_version: bumpedVersion,
+        metadata: {
+          ...service.metadata,
+          persistent_fault: true,
+        },
+      })
+      .eq("id", service.id);
+
+    service.previous_stable_version = service.active_version;
+    service.active_version = bumpedVersion;
+    service.metadata = { ...service.metadata, persistent_fault: true };
+  }
+
+  // Record structured error logs matching the fault signature BEFORE telemetry evaluation
+  const now = Date.now();
+  await supabase.from("log_entries").insert([
+    {
+      workspace_id: workspace.id,
+      service_id: service.id,
+      level: scenario.logLevel,
+      message: scenario.logMessage(service.name, service.active_version),
+      request_id: `req-${now.toString(36)}-a`,
+      trace_id: `tr-${scenario.id}-${now.toString(36)}`,
+      metadata: {
+        scenario: scenario.id,
+        persistent_fault: parsed.data.persistentFault,
+      },
+      logged_at: new Date(now - 10_000).toISOString(),
+    },
+    {
+      workspace_id: workspace.id,
+      service_id: service.id,
+      level: "WARN",
+      message: `${service.name}: Consecutive SLO deviation observed during resilience test (${scenario.label})`,
+      request_id: `req-${now.toString(36)}-b`,
+      trace_id: `tr-${scenario.id}-${now.toString(36)}`,
+      metadata: { scenario: scenario.id },
+      logged_at: new Date(now).toISOString(),
+    },
+  ]);
+
+  const result = await ingestServiceTelemetry({
+    supabase,
+    workspace,
+    service,
+    samples: scenario.samples.map((s, idx) => ({
+      ...s,
+      recorded_at: new Date(now - (1 - idx) * 15_000).toISOString(),
+      source: "fault_injection",
+    })),
+    actorName: `${member.display_name} (Chaos Engine)`,
+  });
+
+  return NextResponse.json({
+    ok: true,
+    scenario: scenario.id,
+    serviceName: service.name,
+    ...result,
+  });
+}

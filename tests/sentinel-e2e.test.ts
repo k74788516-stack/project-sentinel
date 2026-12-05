@@ -1,0 +1,201 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createClient } from "@supabase/supabase-js";
+import { describe, expect, it } from "vitest";
+import { ingestServiceTelemetry } from "@/lib/sentinel/telemetry-ingest";
+import { loadIncidentBundle } from "@/lib/sentinel/incident-loader";
+import { investigateIncidentWithGemini } from "@/lib/sentinel/ai-investigator";
+import {
+  applyControlledRemediationEffect,
+  validateActionAllowlist,
+} from "@/lib/sentinel/remediation-registry";
+import { evaluateRecoveryVerification } from "@/lib/sentinel/verification-engine";
+import type { MonitoredService, RemediationActionId, WorkspaceConfig } from "@/lib/sentinel/types";
+
+function loadEnvLocal() {
+  const envPath = path.resolve(process.cwd(), ".env.local");
+  if (!fs.existsSync(envPath)) return false;
+  const lines = fs.readFileSync(envPath, "utf8").split(/\r?\n/);
+  for (const line of lines) {
+    if (!line || line.startsWith("#")) continue;
+    const idx = line.indexOf("=");
+    if (idx > 0) {
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim();
+      if (!process.env[k]) process.env[k] = v;
+    }
+  }
+  return Boolean(
+    process.env.NEXT_PUBLIC_SUPABASE_URL &&
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY &&
+      process.env.SUPABASE_SECRET_KEY &&
+      process.env.SENTINEL_OPERATOR_EMAIL &&
+      process.env.SENTINEL_OPERATOR_PASSWORD,
+  );
+}
+
+const HAS_LIVE_ENV = loadEnvLocal();
+
+describe.skipIf(!HAS_LIVE_ENV)(
+  "Live Supabase RLS & End-to-End Autonomous Self-Healing Workflow",
+  () => {
+    it("denies unauthenticated access via RLS, executes full Detect->Investigate->Approve->Execute->Verify->Resolve cycle, and resets cleanly", async () => {
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+      const pubKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!;
+      const secKey = process.env.SUPABASE_SECRET_KEY!;
+
+      // 1. Verify RLS blocks unauthenticated queries
+      const anonClient = createClient(url, pubKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      });
+      const unauthRes = await anonClient.from("incidents").select("id").limit(1);
+      expect(unauthRes.error).toBeTruthy();
+
+      // 2. Authenticate as authorized workspace operator
+      const authRes = await anonClient.auth.signInWithPassword({
+        email: process.env.SENTINEL_OPERATOR_EMAIL!,
+        password: process.env.SENTINEL_OPERATOR_PASSWORD!,
+      });
+      expect(authRes.error).toBeNull();
+      expect(authRes.data.user).toBeTruthy();
+
+      const { data: ws } = await anonClient
+        .from("workspaces")
+        .select("*")
+        .eq("slug", "platform-ops")
+        .single();
+      expect(ws).toBeTruthy();
+      const workspace = ws as WorkspaceConfig;
+
+      const { data: svcRow } = await anonClient
+        .from("monitored_services")
+        .select("*")
+        .eq("workspace_id", workspace.id)
+        .eq("slug", "background-worker")
+        .single();
+      expect(svcRow).toBeTruthy();
+      const service = svcRow as MonitoredService;
+
+      // 3. Inject 2 consecutive high-CPU telemetry samples -> Detection & Incident Correlation
+      const ingest = await ingestServiceTelemetry({
+        supabase: anonClient,
+        workspace,
+        service,
+        samples: [
+          {
+            latency_ms: 162,
+            cpu_pct: 92,
+            memory_pct: 70,
+            error_rate_pct: 0.7,
+            throughput_rps: 580,
+            service_status: "degraded",
+            source: "fault_injection",
+          },
+          {
+            latency_ms: 194,
+            cpu_pct: 96,
+            memory_pct: 74,
+            error_rate_pct: 1.4,
+            throughput_rps: 540,
+            service_status: "degraded",
+            source: "fault_injection",
+          },
+        ],
+        actorName: "E2E Integration Harness",
+      });
+      expect(ingest.incident).toBeTruthy();
+      const incidentId = ingest.incident!.incidentId;
+
+      // 4. Load correlated incident bundle & run real Gemini AI investigation
+      const bundle = await loadIncidentBundle(anonClient, workspace.id, incidentId);
+      expect(bundle).toBeTruthy();
+      const aiRes = await investigateIncidentWithGemini({
+        incidentCode: bundle!.incident.incident_code,
+        incidentTitle: bundle!.incident.title,
+        incidentSummary: bundle!.incident.summary,
+        severity: bundle!.incident.severity,
+        service: bundle!.service,
+        dependencies: [],
+        metrics: [...bundle!.metrics].reverse(),
+        logs: bundle!.logs,
+        evidence: bundle!.evidence,
+        historicalKb: bundle!.historicalKb,
+      });
+      expect(["completed", "fallback"]).toContain(aiRes.status);
+
+      const actionId = aiRes.report.recommended_action.action_id as RemediationActionId;
+      const allowCheck = validateActionAllowlist(actionId, bundle!.service);
+      expect(allowCheck.valid).toBe(true);
+
+      // 5. Create pending remediation run, approve, execute, and verify recovery
+      const { data: runRow, error: runErr } = await anonClient
+        .from("remediation_runs")
+        .insert({
+          workspace_id: workspace.id,
+          incident_id: incidentId,
+          service_id: service.id,
+          action_id: actionId,
+          reason: aiRes.report.recommended_action.reason,
+          expected_result: aiRes.report.recommended_action.expected_result,
+          risk_level: allowCheck.valid ? allowCheck.spec.risk_level : "moderate",
+          idempotency_key: `e2e-${Date.now()}`,
+          approval_status: "approved",
+          execution_status: "pending",
+          verification_status: "pending",
+        })
+        .select("*")
+        .single();
+      expect(runErr).toBeNull();
+
+      // Execute controlled remediation effect
+      const { patch } = applyControlledRemediationEffect(bundle!.service, actionId);
+      const updatedService: MonitoredService = { ...bundle!.service, ...patch };
+      await anonClient
+        .from("monitored_services")
+        .update(patch)
+        .eq("id", service.id);
+
+      // Prevent duplicate execution check
+      const { data: dupClaim } = await anonClient
+        .from("remediation_runs")
+        .update({ execution_status: "succeeded" })
+        .eq("id", runRow.id)
+        .eq("execution_status", "pending")
+        .select("id")
+        .single();
+      expect(dupClaim?.id).toBe(runRow.id);
+
+      const secondAttempt = await anonClient
+        .from("remediation_runs")
+        .update({ execution_status: "running" })
+        .eq("id", runRow.id)
+        .eq("execution_status", "pending")
+        .select("id");
+      expect(secondAttempt.data ?? []).toHaveLength(0);
+
+      // Multi-sample recovery verification
+      const verification = evaluateRecoveryVerification({
+        service: updatedService,
+        actionId,
+        thresholds: {
+          cpuWarningPct: workspace.cpu_warning_threshold,
+          memoryWarningPct: workspace.memory_warning_threshold,
+          latencyWarningMs: workspace.latency_warning_threshold_ms,
+          errorRateWarningPct: Number(workspace.error_rate_warning_threshold),
+        },
+      });
+      expect(verification.passed).toBe(true);
+      expect(verification.consecutiveHealthyCount).toBe(3);
+
+      // 6. Cleanly reset workspace baseline after E2E test
+      const adminClient = createClient(url, secKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      });
+      const resetRes = await adminClient.rpc("seed_workspace_baseline", {
+        p_workspace_id: workspace.id,
+        p_operator_name: "Alex Morgan",
+      });
+      expect(resetRes.error).toBeNull();
+    });
+  },
+);

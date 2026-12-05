@@ -1,0 +1,528 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  BookOpen,
+  Search,
+  Gauge,
+  RefreshCw,
+  CheckCircle2,
+  ShieldCheck,
+  RotateCcw,
+  Lock,
+} from "lucide-react";
+import { StatusPill, formatShortDateTime } from "./ui-helpers";
+import type { DashboardPayload } from "./overview-view";
+import type { KnowledgeBaseEntry } from "@/lib/sentinel/types";
+import type { EvaluationSummaryReport } from "@/lib/sentinel/evaluation";
+
+export function KnowledgeBaseView({
+  onNotify,
+}: {
+  onNotify: (kind: "success" | "error" | "info", message: string) => void;
+}) {
+  const [entries, setEntries] = useState<KnowledgeBaseEntry[]>([]);
+  const [q, setQ] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  async function loadKb(query = "") {
+    setLoading(true);
+    try {
+      const res = await fetch(
+        `/api/knowledge-base?q=${encodeURIComponent(query)}`,
+      );
+      if (!res.ok) {
+        onNotify("error", "Failed to load Knowledge Base.");
+        return;
+      }
+      const json = (await res.json()) as { entries: KnowledgeBaseEntry[] };
+      setEntries(json.entries || []);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/knowledge-base");
+        if (!active) return;
+        if (!res.ok) {
+          onNotify("error", "Failed to load Knowledge Base.");
+          return;
+        }
+        const json = (await res.json()) as { entries: KnowledgeBaseEntry[] };
+        if (active) setEntries(json.entries || []);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [onNotify]);
+
+  return (
+    <section className="panel content-card">
+      <div className="panel-head full-width wrap">
+        <div className="panel-name">
+          <BookOpen size={17} />
+          <h2>Operational Knowledge Base</h2>
+          <span className="count">{entries.length}</span>
+        </div>
+        <div className="search-inline">
+          <Search size={14} />
+          <input
+            aria-label="Search knowledge base"
+            placeholder="Search service, pattern, root cause…"
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value);
+              void loadKb(e.target.value);
+            }}
+          />
+        </div>
+      </div>
+
+      <p className="muted">
+        Verified postmortems stored in PostgreSQL and automatically injected as historical
+        context into Gemini AI investigations. Entries are written automatically when
+        remediation passes 3-sample verification.
+      </p>
+
+      <div className="stack full-width">
+        {entries.map((entry) => (
+          <div className="code full-width" key={entry.id}>
+            <div className="panel-head full-width wrap">
+              <div className="inline">
+                <strong>{entry.service_name}</strong>
+                <StatusPill text={entry.remediation_action} />
+              </div>
+              <small className="mono muted">
+                Resolved in {entry.resolution_seconds}s ·{" "}
+                {formatShortDateTime(entry.created_at)}
+              </small>
+            </div>
+            <p>
+              <strong>Problem:</strong> {entry.problem_pattern}
+            </p>
+            <p>
+              <strong>Root Cause:</strong> {entry.root_cause}
+            </p>
+            <p>
+              <strong>Verification Result:</strong> {entry.verification_outcome}
+            </p>
+          </div>
+        ))}
+        {!loading && !entries.length && (
+          <p className="empty">No historical postmortems match this search.</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function EvaluationView() {
+  const [report, setReport] = useState<EvaluationSummaryReport | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  async function runEval() {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/evaluation");
+      if (res.ok) {
+        setReport((await res.json()) as EvaluationSummaryReport);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/evaluation");
+        if (active && res.ok) {
+          const payload = (await res.json()) as EvaluationSummaryReport;
+          if (active) setReport(payload);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (loading && !report) {
+    return (
+      <section className="panel content-card">
+        <p>Executing deterministic anomaly &amp; AI audit benchmark suite…</p>
+      </section>
+    );
+  }
+
+  if (!report) {
+    return (
+      <section className="panel content-card">
+        <p className="empty">Unable to load evaluation metrics.</p>
+      </section>
+    );
+  }
+
+  return (
+    <div className="stack">
+      <section className="panel content-card">
+        <div className="panel-head full-width wrap">
+          <div className="panel-name">
+            <Gauge size={17} />
+            <h2>Anomaly Detection &amp; AI Transparency Benchmark</h2>
+          </div>
+          <button type="button" className="secondary" onClick={() => void runEval()}>
+            <RefreshCw size={14} /> Re-run Live Benchmark
+          </button>
+        </div>
+
+        <p className="muted">
+          Metrics computed directly by executing the workspace anomaly engine against{" "}
+          {report.dataset_size} labeled operational telemetry scenarios under current
+          workspace thresholds (CPU {report.thresholds.cpuWarningPct}%, Latency{" "}
+          {report.thresholds.latencyWarningMs}ms, Errors{" "}
+          {report.thresholds.errorRateWarningPct}%).
+        </p>
+
+        <div className="analytics-grid full-width">
+          <div className="panel content-card compact-card">
+            <small>Precision</small>
+            <strong>{(report.metrics.precision * 100).toFixed(1)}%</strong>
+          </div>
+          <div className="panel content-card compact-card">
+            <small>Recall</small>
+            <strong>{(report.metrics.recall * 100).toFixed(1)}%</strong>
+          </div>
+          <div className="panel content-card compact-card">
+            <small>F1 Score</small>
+            <strong>{(report.metrics.f1_score * 100).toFixed(1)}%</strong>
+          </div>
+          <div className="panel content-card compact-card">
+            <small>Confusion (TP / TN)</small>
+            <strong>
+              {report.confusion_matrix.tp} / {report.confusion_matrix.tn}
+            </strong>
+          </div>
+          <div className="panel content-card compact-card">
+            <small>Errors (FP / FN)</small>
+            <strong>
+              {report.confusion_matrix.fp} / {report.confusion_matrix.fn}
+            </strong>
+          </div>
+        </div>
+      </section>
+
+      <section className="panel incident-panel">
+        <div className="panel-head">
+          <h2>Labeled Scenario Benchmark Outcomes</h2>
+        </div>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Scenario</th>
+                <th>Category</th>
+                <th>Expected</th>
+                <th>Predicted</th>
+                <th>Verdict</th>
+                <th>Max Z-Score</th>
+                <th>Triggered Signals</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.scenarios.map((s) => (
+                <tr key={s.id}>
+                  <td>{s.name}</td>
+                  <td className="mono">{s.category}</td>
+                  <td>{s.expectedAlert ? "Alert" : "Nominal"}</td>
+                  <td>{s.predictedAlert ? "Alert" : "Nominal"}</td>
+                  <td>
+                    <StatusPill text={s.verdict} />
+                  </td>
+                  <td className="mono">{s.anomalyScore}</td>
+                  <td className="mono">
+                    {s.triggeredMetrics.join(", ") || "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="panel incident-panel">
+        <div className="panel-head">
+          <h2>AI Investigation Safety &amp; Grounding Audit ({report.ai_audits.length})</h2>
+        </div>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Incident</th>
+                <th>Model</th>
+                <th>Evidence Supported</th>
+                <th>Citations Verified</th>
+                <th>Uncertainty Stated</th>
+                <th>Action Allowlisted</th>
+                <th>Approval Respected</th>
+                <th>Score</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.ai_audits.map((a) => (
+                <tr key={a.incident_code}>
+                  <td>
+                    <span className="mono">{a.incident_code}</span> · {a.title}
+                  </td>
+                  <td className="mono">{a.ai_model || "—"}</td>
+                  <td>{a.supported_by_evidence ? "PASS" : "FAIL"}</td>
+                  <td>{a.cited_records_verified ? "PASS" : "FAIL"}</td>
+                  <td>{a.uncertainty_communicated ? "PASS" : "FAIL"}</td>
+                  <td>{a.action_in_allowlist ? "PASS" : "FAIL"}</td>
+                  <td>{a.human_approval_respected ? "PASS" : "FAIL"}</td>
+                  <td className="mono">{a.score_pct}%</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!report.ai_audits.length && (
+            <p className="empty">Run an AI investigation to populate AI quality audits.</p>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export function SettingsView({
+  data,
+  onRefreshDashboard,
+  onNotify,
+}: {
+  data: DashboardPayload;
+  onRefreshDashboard: () => Promise<void>;
+  onNotify: (kind: "success" | "error" | "info", message: string) => void;
+}) {
+  const [tab, setTab] = useState<"thresholds" | "team" | "security">("thresholds");
+  const [displayName, setDisplayName] = useState(data.operator.name);
+  const [environment, setEnvironment] = useState<"production" | "staging">(
+    data.workspace.environment,
+  );
+  const [cpuPct, setCpuPct] = useState(data.workspace.cpu_warning_threshold);
+  const [memPct, setMemPct] = useState(data.workspace.memory_warning_threshold);
+  const [latMs, setLatMs] = useState(data.workspace.latency_warning_threshold_ms);
+  const [errPct, setErrPct] = useState(
+    Number(data.workspace.error_rate_warning_threshold),
+  );
+  const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
+
+  async function saveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const res = await fetch("/api/workspace/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          displayName,
+          environment,
+          cpuWarningThreshold: Number(cpuPct),
+          memoryWarningThreshold: Number(memPct),
+          latencyWarningThresholdMs: Number(latMs),
+          errorRateWarningThreshold: Number(errPct),
+        }),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        onNotify("error", json.error || "Failed to update settings.");
+        return;
+      }
+      onNotify("success", "Workspace SLO thresholds and profile saved to PostgreSQL.");
+      await onRefreshDashboard();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function restoreBaseline() {
+    setResetting(true);
+    try {
+      const res = await fetch("/api/telemetry/reset", { method: "POST" });
+      if (!res.ok) {
+        const json = (await res.json()) as { error?: string };
+        onNotify("error", json.error || "Baseline restore failed.");
+        return;
+      }
+      onNotify("success", "Workspace telemetry and service fleet restored to clean baseline.");
+      await onRefreshDashboard();
+    } finally {
+      setResetting(false);
+    }
+  }
+
+  return (
+    <div className="stack">
+      <section className="panel content-card">
+        <div className="metric-tabs wrap">
+          <button
+            type="button"
+            className={tab === "thresholds" ? "selected" : ""}
+            onClick={() => setTab("thresholds")}
+          >
+            SLO Thresholds &amp; Profile
+          </button>
+          <button
+            type="button"
+            className={tab === "team" ? "selected" : ""}
+            onClick={() => setTab("team")}
+          >
+            Operators &amp; RBAC
+          </button>
+          <button
+            type="button"
+            className={tab === "security" ? "selected" : ""}
+            onClick={() => setTab("security")}
+          >
+            Security &amp; Ingest API
+          </button>
+        </div>
+
+        {tab === "thresholds" && (
+          <form className="stack full-width" onSubmit={saveSettings}>
+            <div className="two-col full-width">
+              <label className="field">
+                Operator Display Name
+                <input
+                  value={displayName}
+                  minLength={2}
+                  maxLength={48}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                />
+              </label>
+              <label className="field">
+                Workspace Environment
+                <select
+                  value={environment}
+                  onChange={(e) =>
+                    setEnvironment(e.target.value as "production" | "staging")
+                  }
+                >
+                  <option value="production">production</option>
+                  <option value="staging">staging</option>
+                </select>
+              </label>
+              <label className="field">
+                CPU Warning Threshold (%)
+                <input
+                  type="number"
+                  min={20}
+                  max={99}
+                  value={cpuPct}
+                  onChange={(e) => setCpuPct(Number(e.target.value))}
+                />
+              </label>
+              <label className="field">
+                Memory Warning Threshold (%)
+                <input
+                  type="number"
+                  min={20}
+                  max={99}
+                  value={memPct}
+                  onChange={(e) => setMemPct(Number(e.target.value))}
+                />
+              </label>
+              <label className="field">
+                Latency Warning Threshold (ms)
+                <input
+                  type="number"
+                  min={20}
+                  max={5000}
+                  value={latMs}
+                  onChange={(e) => setLatMs(Number(e.target.value))}
+                />
+              </label>
+              <label className="field">
+                Error Rate Warning Threshold (%)
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0.1}
+                  max={50}
+                  value={errPct}
+                  onChange={(e) => setErrPct(Number(e.target.value))}
+                />
+              </label>
+            </div>
+            <div className="inline">
+              <button type="submit" className="primary" disabled={saving}>
+                <CheckCircle2 size={14} />
+                {saving ? "Saving…" : "Persist Workspace Configuration"}
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                disabled={resetting}
+                onClick={restoreBaseline}
+              >
+                <RotateCcw size={14} />
+                {resetting ? "Restoring…" : "Restore Operational Baseline"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {tab === "team" && (
+          <div className="stack full-width">
+            <p className="muted">
+              Workspace: <strong>{data.workspace.name}</strong> ({data.workspace.slug}) ·
+              Protected by PostgreSQL Row Level Security
+            </p>
+            {data.team.map((m) => (
+              <div className="code row-between full-width" key={m.id}>
+                <span>
+                  <strong>{m.display_name}</strong> · <small>{m.email}</small>
+                </span>
+                <StatusPill text={m.role} />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tab === "security" && (
+          <div className="stack full-width">
+            <div className="notice">
+              <ShieldCheck size={16} className="green" />
+              <span>
+                Zero privileged credentials are exposed to the browser. Gemini API calls,
+                remediation allowlist validation, and approval enforcement execute
+                exclusively on the Next.js server.
+              </span>
+            </div>
+            <div className="code full-width">
+              <div className="inline">
+                <Lock size={13} />
+                <strong>External Telemetry Ingestion Endpoint</strong>
+              </div>
+              <p className="mono">
+                POST /api/telemetry/metrics (Header: x-sentinel-ingest-token)
+                <br />
+                POST /api/telemetry/logs (Header: x-sentinel-ingest-token)
+              </p>
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,239 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getWorkspaceSession } from "@/lib/supabase/server";
+import { safeErrorResponse } from "@/lib/sentinel/security";
+import type {
+  AlertRecord,
+  AuditLogEntry,
+  IncidentRecord,
+  MonitoredService,
+  RemediationRun,
+} from "@/lib/sentinel/types";
+
+export async function GET(req: NextRequest) {
+  const session = await getWorkspaceSession(req.headers.get("x-workspace-id"));
+  if (!session) {
+    return safeErrorResponse(401, "Authentication required.", "UNAUTHORIZED");
+  }
+
+  const { supabase, workspace, member } = session;
+  const hours = Number(req.nextUrl.searchParams.get("hours") ?? "6");
+  const windowHours = [1, 6, 24].includes(hours) ? hours : 6;
+  const metricCutoff = new Date(Date.now() - windowHours * 3600_000).toISOString();
+
+  const [
+    { data: services },
+    { data: dependencies },
+    { data: metrics },
+    { data: incidents },
+    { data: alerts },
+    { data: runs },
+    { data: auditLogs },
+    { data: members },
+  ] = await Promise.all([
+    supabase
+      .from("monitored_services")
+      .select("*")
+      .eq("workspace_id", workspace.id)
+      .order("name", { ascending: true }),
+    supabase
+      .from("service_dependencies")
+      .select("*")
+      .eq("workspace_id", workspace.id),
+    supabase
+      .from("metric_samples")
+      .select("*")
+      .eq("workspace_id", workspace.id)
+      .gte("recorded_at", metricCutoff)
+      .order("recorded_at", { ascending: true })
+      .limit(360),
+    supabase
+      .from("incidents")
+      .select("*")
+      .eq("workspace_id", workspace.id)
+      .order("detected_at", { ascending: false })
+      .limit(40),
+    supabase
+      .from("alerts")
+      .select("*")
+      .eq("workspace_id", workspace.id)
+      .order("triggered_at", { ascending: false })
+      .limit(30),
+    supabase
+      .from("remediation_runs")
+      .select("*")
+      .eq("workspace_id", workspace.id)
+      .order("created_at", { ascending: false })
+      .limit(25),
+    supabase
+      .from("audit_logs")
+      .select("*")
+      .eq("workspace_id", workspace.id)
+      .order("created_at", { ascending: false })
+      .limit(25),
+    supabase
+      .from("workspace_members")
+      .select("id, display_name, email, role")
+      .eq("workspace_id", workspace.id),
+  ]);
+
+  const serviceList = (services ?? []) as MonitoredService[];
+  const serviceNameMap = new Map(serviceList.map((s) => [s.id, s.name]));
+
+  const incidentList = ((incidents ?? []) as IncidentRecord[]).map((inc) => ({
+    ...inc,
+    service_name: serviceNameMap.get(inc.service_id) ?? "Unknown Service",
+  }));
+  const runList = (runs ?? []) as RemediationRun[];
+  const alertList = (alerts ?? []) as AlertRecord[];
+  const auditList = (auditLogs ?? []) as AuditLogEntry[];
+
+  // Aggregate time-bucketed fleet performance metrics for Overview charts
+  const buckets = new Map<
+    string,
+    {
+      time: string;
+      cpuSum: number;
+      memSum: number;
+      latSum: number;
+      errSum: number;
+      rpsSum: number;
+      count: number;
+    }
+  >();
+
+  for (const m of metrics ?? []) {
+    const dt = new Date(String(m.recorded_at));
+    // Round to 2-minute bucket for crisp readable chart series
+    dt.setUTCSeconds(0, 0);
+    dt.setUTCMinutes(Math.floor(dt.getUTCMinutes() / 2) * 2);
+    const key = dt.toISOString();
+    const cur = buckets.get(key) ?? {
+      time: dt.toISOString().slice(11, 16),
+      cpuSum: 0,
+      memSum: 0,
+      latSum: 0,
+      errSum: 0,
+      rpsSum: 0,
+      count: 0,
+    };
+    cur.cpuSum += Number(m.cpu_pct);
+    cur.memSum += Number(m.memory_pct);
+    cur.latSum += Number(m.latency_ms);
+    cur.errSum += Number(m.error_rate_pct);
+    cur.rpsSum += Number(m.throughput_rps);
+    cur.count += 1;
+    buckets.set(key, cur);
+  }
+
+  const chartSeries = Array.from(buckets.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .slice(-40)
+    .map(([, b]) => ({
+      time: b.time,
+      CPU: Number((b.cpuSum / b.count).toFixed(1)),
+      Memory: Number((b.memSum / b.count).toFixed(1)),
+      Latency: Math.round(b.latSum / b.count),
+      Errors: Number((b.errSum / b.count).toFixed(2)),
+      Throughput: Math.round(b.rpsSum),
+    }));
+
+  const avgAvailability = serviceList.length
+    ? Number(
+        (
+          serviceList.reduce((acc, s) => acc + Number(s.availability), 0) /
+          serviceList.length
+        ).toFixed(2),
+      )
+    : 100;
+
+  const avgLatency = serviceList.length
+    ? Math.round(
+        serviceList.reduce((acc, s) => acc + Number(s.latency_ms), 0) /
+          serviceList.length,
+      )
+    : 0;
+
+  const avgErrorRate = serviceList.length
+    ? Number(
+        (
+          serviceList.reduce((acc, s) => acc + Number(s.error_rate_pct), 0) /
+          serviceList.length
+        ).toFixed(2),
+      )
+    : 0;
+
+  const activeIncidents = incidentList.filter(
+    (i) => i.status !== "RESOLVED" && i.status !== "FAILED",
+  );
+  const resolvedWithMttr = incidentList.filter(
+    (i) => i.status === "RESOLVED" && typeof i.mttr_seconds === "number",
+  );
+  const mttrMinutes = resolvedWithMttr.length
+    ? Number(
+        (
+          resolvedWithMttr.reduce((acc, i) => acc + Number(i.mttr_seconds), 0) /
+          resolvedWithMttr.length /
+          60
+        ).toFixed(1),
+      )
+    : 0;
+
+  const verifiedRuns = runList.filter((r) => r.verification_status === "passed").length;
+  const completedRuns = runList.filter((r) => r.execution_status === "succeeded").length;
+
+  const mostCriticalActive =
+    activeIncidents.find((i) => i.severity === "critical") ??
+    activeIncidents[0] ??
+    null;
+
+  const degradedServices = serviceList.filter((s) => s.status !== "healthy");
+
+  const aiOperationsSummary = {
+    health_status:
+      degradedServices.length === 0
+        ? "All monitored services are operating within SLO baselines."
+        : `${degradedServices.length} service(s) experiencing operational degradation (${degradedServices.map((s) => s.name).join(", ")}).`,
+    most_critical_incident: mostCriticalActive
+      ? `${mostCriticalActive.incident_code}: ${mostCriticalActive.title} (${mostCriticalActive.status.replace(/_/g, " ")})`
+      : "No active critical incidents.",
+    recent_recovery_activity: runList[0]
+      ? `Latest recovery (${runList[0].action_id}) verification: ${runList[0].verification_status}`
+      : "No recovery workflows executed yet.",
+    operational_risk:
+      activeIncidents.length > 0
+        ? `Pending remediation review on ${activeIncidents.length} open incident(s); monitor downstream dependencies.`
+        : "Low operational risk; baseline error rates and tail latency remain nominal.",
+  };
+
+  return NextResponse.json({
+    workspace,
+    operator: {
+      id: member.user_id,
+      name: member.display_name,
+      email: member.email,
+      role: member.role,
+    },
+    team: members ?? [],
+    kpis: {
+      availabilityPct: avgAvailability,
+      activeIncidents: activeIncidents.length,
+      criticalIncidents: activeIncidents.filter((i) => i.severity === "critical")
+        .length,
+      avgResponseMs: avgLatency,
+      errorRatePct: avgErrorRate,
+      successfulRecoveries: verifiedRuns,
+      totalExecutions: completedRuns,
+      mttrMinutes,
+      monitoredServices: serviceList.length,
+      healthyServices: serviceList.filter((s) => s.status === "healthy").length,
+    },
+    services: serviceList,
+    dependencies: dependencies ?? [],
+    chartSeries,
+    incidents: incidentList,
+    alerts: alertList,
+    remediationRuns: runList,
+    auditLogs: auditList,
+    aiOperationsSummary,
+  });
+}

@@ -1,0 +1,586 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  ListFilter,
+  Search,
+  ShieldAlert,
+  Sparkles,
+  RotateCcw,
+  CheckCircle2,
+  AlertTriangle,
+  History,
+  Database,
+  Network,
+} from "lucide-react";
+import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts";
+import { ChartContainer, ChartTooltipContent } from "@/components/ui/chart";
+import {
+  StatusPill,
+  formatShortDateTime,
+  formatUtcTime,
+  type SentinelPage,
+} from "./ui-helpers";
+import type { IncidentBundle } from "@/lib/sentinel/incident-loader";
+import type { IncidentRecord } from "@/lib/sentinel/types";
+
+export function IncidentsView({
+  incidents,
+  selectedIncidentId,
+  detailOpen,
+  onOpenDetail,
+  onCloseDetail,
+  onNavigate,
+  onRefreshDashboard,
+  onNotify,
+}: {
+  incidents: IncidentRecord[];
+  selectedIncidentId: string;
+  detailOpen: boolean;
+  onOpenDetail: (id: string) => void;
+  onCloseDetail: () => void;
+  onNavigate: (p: SentinelPage) => void;
+  onRefreshDashboard: () => Promise<void>;
+  onNotify: (kind: "success" | "error" | "info", message: string) => void;
+}) {
+  const [severityFilter, setSeverityFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [bundle, setBundle] = useState<IncidentBundle | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [investigating, setInvestigating] = useState(false);
+
+  useEffect(() => {
+    if (!detailOpen || !selectedIncidentId) return;
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch(`/api/incidents/${encodeURIComponent(selectedIncidentId)}`);
+        if (active && res.ok) {
+          const payload = (await res.json()) as IncidentBundle;
+          if (active) setBundle(payload);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [detailOpen, selectedIncidentId]);
+
+  async function triggerAiInvestigation() {
+    if (!bundle) return;
+    setInvestigating(true);
+    try {
+      const res = await fetch(
+        `/api/incidents/${bundle.incident.id}/investigate`,
+        { method: "POST" },
+      );
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        investigation?: { model: string; status: string };
+        bundle?: IncidentBundle;
+      };
+      if (!res.ok) {
+        onNotify("error", json.error || "AI investigation failed.");
+        return;
+      }
+      if (json.bundle) setBundle(json.bundle);
+      onNotify(
+        "success",
+        `AI root-cause analysis completed (${json.investigation?.model ?? "gemini"}).`,
+      );
+      await onRefreshDashboard();
+    } finally {
+      setInvestigating(false);
+    }
+  }
+
+  if (detailOpen && selectedIncidentId) {
+    if (loading && !bundle) {
+      return (
+        <section className="panel content-card">
+          <p>Loading full 14-section incident telemetry dossier…</p>
+        </section>
+      );
+    }
+
+    if (!bundle) {
+      return (
+        <section className="panel content-card">
+          <button type="button" className="secondary" onClick={onCloseDetail}>
+            <ArrowLeft size={14} /> Back to Incidents
+          </button>
+          <p className="empty">Incident record could not be loaded.</p>
+        </section>
+      );
+    }
+
+    const inc = bundle.incident;
+    const latestRun = bundle.remediationRuns[0] ?? null;
+    const chartData = bundle.metrics.map((m) => ({
+      time: new Date(m.recorded_at).toISOString().slice(11, 16),
+      Latency: Number(m.latency_ms),
+      CPU: Number(m.cpu_pct),
+      Errors: Number(m.error_rate_pct),
+    }));
+
+    return (
+      <div className="stack">
+        {/* 1. Incident Overview */}
+        <section className="panel content-card">
+          <div className="panel-head full-width">
+            <button type="button" className="secondary" onClick={onCloseDetail}>
+              <ArrowLeft size={14} /> Back to Incident Queue
+            </button>
+            <div className="inline">
+              <button
+                type="button"
+                className="secondary"
+                disabled={investigating}
+                onClick={triggerAiInvestigation}
+              >
+                <Sparkles size={14} />
+                {investigating
+                  ? "Investigating with Gemini…"
+                  : inc.ai_status === "pending"
+                    ? "Run Gemini Investigation"
+                    : "Re-run AI Investigation"}
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => onNavigate("Recovery Center")}
+              >
+                <RotateCcw size={14} /> Open Recovery Center
+              </button>
+            </div>
+          </div>
+
+          <div className="inline">
+            <span className="mono purple">{inc.incident_code}</span>
+            <StatusPill text={inc.severity} />
+            <StatusPill text={inc.status} />
+            {inc.mttr_seconds && (
+              <span className="mono muted">MTTR: {inc.mttr_seconds}s</span>
+            )}
+          </div>
+          <h2>{inc.title}</h2>
+          <p>{inc.summary}</p>
+          <div className="info-grid">
+            <div>
+              <small>Primary Service</small>
+              <b>{bundle.service.name}</b>
+            </div>
+            <div>
+              <small>Assigned Operator</small>
+              <b>{inc.assigned_to}</b>
+            </div>
+            <div>
+              <small>Detected At</small>
+              <b className="mono">{formatShortDateTime(inc.detected_at)}</b>
+            </div>
+            <div>
+              <small>Resolved At</small>
+              <b className="mono">{formatShortDateTime(inc.resolved_at)}</b>
+            </div>
+          </div>
+        </section>
+
+        {/* 2. Affected Services & 3. Incident Timeline */}
+        <div className="two-col">
+          <section className="panel content-card">
+            <div className="panel-name">
+              <Network size={16} />
+              <h3>2. Affected Services &amp; Dependency Impact</h3>
+            </div>
+            <div className="stack full-width">
+              {bundle.affectedServices.map((item) => (
+                <div className="code row-between" key={item.service.id}>
+                  <span>
+                    <strong>{item.service.name}</strong> ·{" "}
+                    <small>{item.relationship}</small>
+                  </span>
+                  <StatusPill text={item.service.status} />
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="panel content-card">
+            <div className="panel-name">
+              <History size={16} />
+              <h3>3. Incident Lifecycle Timeline</h3>
+            </div>
+            <div className="timeline-list">
+              {bundle.auditLogs.map((evt) => (
+                <div className="timeline-item" key={evt.id}>
+                  <div className="timeline-meta">
+                    <StatusPill text={evt.event_type} />
+                    <small className="mono">{formatUtcTime(evt.created_at)}</small>
+                  </div>
+                  <p>{evt.summary}</p>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+
+        {/* 4. Related Alerts & 5. Relevant Operational Logs */}
+        <div className="two-col">
+          <section className="panel content-card">
+            <h3>4. Related Threshold &amp; Statistical Alerts</h3>
+            <div className="stack full-width">
+              {bundle.alerts.map((a) => (
+                <div className="code" key={a.id}>
+                  <div className="inline">
+                    <StatusPill text={a.severity} />
+                    <StatusPill text={a.status} />
+                    <small className="mono">{formatUtcTime(a.triggered_at)}</small>
+                  </div>
+                  <p>{a.title}</p>
+                  <small className="mono muted">
+                    observed={a.observed_value} · threshold={a.threshold_value} ·
+                    baseline={a.baseline_mean} · z={a.z_score}
+                  </small>
+                </div>
+              ))}
+              {!bundle.alerts.length && (
+                <p className="muted">No alerts linked to this incident.</p>
+              )}
+            </div>
+          </section>
+
+          <section className="panel content-card">
+            <h3>5. Relevant Operational Logs</h3>
+            <div className="stack full-width">
+              {bundle.logs.slice(0, 8).map((l) => (
+                <div className="log-entry" key={l.id}>
+                  <div className="log-row-static">
+                    <small className="mono">{formatUtcTime(l.logged_at)}</small>
+                    <StatusPill text={l.level} />
+                    <span>{l.message}</span>
+                    <small className="mono muted">{l.request_id}</small>
+                  </div>
+                </div>
+              ))}
+              {!bundle.logs.length && (
+                <p className="muted">No correlated logs captured.</p>
+              )}
+            </div>
+          </section>
+        </div>
+
+        {/* 6. Related Metrics & Charts */}
+        <section className="panel content-card">
+          <h3>6. Related Service Telemetry Trajectory</h3>
+          <ChartContainer
+            className="main-chart"
+            config={{
+              Latency: { label: "Latency (ms)", color: "var(--chart-1)" },
+              CPU: { label: "CPU (%)", color: "var(--chart-2)" },
+            }}
+          >
+            <AreaChart data={chartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+              <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
+              <XAxis dataKey="time" minTickGap={24} tickLine={false} axisLine={false} />
+              <YAxis tickLine={false} axisLine={false} />
+              <Tooltip content={<ChartTooltipContent />} />
+              <Area
+                type="monotone"
+                dataKey="Latency"
+                stroke="var(--chart-1)"
+                fill="var(--chart-1)"
+                fillOpacity={0.16}
+                strokeWidth={2}
+                isAnimationActive={false}
+              />
+              <Area
+                type="monotone"
+                dataKey="CPU"
+                stroke="var(--chart-2)"
+                fill="var(--chart-2)"
+                fillOpacity={0.12}
+                strokeWidth={2}
+                isAnimationActive={false}
+              />
+            </AreaChart>
+          </ChartContainer>
+        </section>
+
+        {/* 7, 8, 9, 10: AI Root-Cause Analysis, Supporting Evidence, Confidence, Alternatives */}
+        <div className="two-col">
+          <section className="panel content-card">
+            <div className="eyebrow">
+              <Sparkles size={12} /> 7 &amp; 9. AI ROOT-CAUSE HYPOTHESIS &amp; CONFIDENCE
+            </div>
+            <h3>
+              {inc.ai_root_cause ||
+                "AI investigation pending — run Gemini RCA to generate structured diagnosis."}
+            </h3>
+            <div className="info-grid">
+              <div>
+                <small>Model &amp; Mode</small>
+                <b className="mono">{inc.ai_model || "Not executed yet"}</b>
+              </div>
+              <div>
+                <small>9. Confidence Score</small>
+                <b>
+                  {inc.ai_confidence !== null
+                    ? `${Math.round(inc.ai_confidence * 100)}%`
+                    : "Pending"}
+                </b>
+              </div>
+            </div>
+            {inc.ai_raw_report?.uncertainty_note && (
+              <div className="notice">
+                <AlertTriangle size={14} />
+                <span>{inc.ai_raw_report.uncertainty_note}</span>
+              </div>
+            )}
+            <div className="stack full-width">
+              <strong>10. Alternative Possible Causes</strong>
+              {(inc.ai_alternative_causes ?? []).length ? (
+                inc.ai_alternative_causes.map((alt, i) => (
+                  <div className="code" key={i}>
+                    {i + 1}. {alt}
+                  </div>
+                ))
+              ) : (
+                <p className="muted">Run AI investigation to enumerate alternative hypotheses.</p>
+              )}
+            </div>
+          </section>
+
+          <section className="panel content-card">
+            <div className="eyebrow">
+              <Database size={12} /> 8. SUPPORTING VERIFIED EVIDENCE LEDGER
+            </div>
+            <div className="stack full-width">
+              {bundle.evidence.map((ev) => (
+                <div className="code" key={ev.id}>
+                  <div className="inline">
+                    <StatusPill text={ev.evidence_type} />
+                    <small className="mono muted">ref: {ev.reference_id.slice(0, 12)}</small>
+                  </div>
+                  <strong>{ev.title}</strong>
+                  <p>{ev.summary}</p>
+                </div>
+              ))}
+              {!bundle.evidence.length && (
+                <p className="muted">No telemetry evidence items attached yet.</p>
+              )}
+            </div>
+          </section>
+        </div>
+
+        {/* 11, 12, 13, 14: Recommended Remediation, Recovery Status, Verification Results, Audit History */}
+        <div className="two-col">
+          <section className="panel content-card">
+            <h3>11 &amp; 12. Recommended Remediation &amp; Recovery Status</h3>
+            {latestRun ? (
+              <div className="stack full-width">
+                <div className="info-grid">
+                  <div>
+                    <small>Allowlisted Action</small>
+                    <b className="mono">{latestRun.action_id}</b>
+                  </div>
+                  <div>
+                    <small>Approval Status</small>
+                    <StatusPill text={latestRun.approval_status} />
+                  </div>
+                  <div>
+                    <small>Execution Status</small>
+                    <StatusPill text={latestRun.execution_status} />
+                  </div>
+                  <div>
+                    <small>Verification Status</small>
+                    <StatusPill text={latestRun.verification_status} />
+                  </div>
+                </div>
+                <p>{latestRun.reason}</p>
+                <small className="muted">Expected outcome: {latestRun.expected_result}</small>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => onNavigate("Recovery Center")}
+                >
+                  Manage in Recovery Center
+                </button>
+              </div>
+            ) : (
+              <p className="muted">
+                No remediation plan staged yet. Run Gemini investigation to generate an
+                allowlisted recovery plan.
+              </p>
+            )}
+          </section>
+
+          <section className="panel content-card">
+            <h3>13. Verification Results &amp; 14. Complete Audit History</h3>
+            {latestRun?.verification_checks?.length ? (
+              <div className="stack full-width">
+                <div className="notice">
+                  <CheckCircle2 size={15} />
+                  <span>{latestRun.verification_summary}</span>
+                </div>
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Probe</th>
+                        <th>Healthy</th>
+                        <th>Latency</th>
+                        <th>CPU</th>
+                        <th>Errors</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {latestRun.verification_checks.map((c) => (
+                        <tr key={c.sample}>
+                          <td className="mono">#{c.sample}</td>
+                          <td>
+                            <StatusPill text={c.healthy ? "passed" : "failed"} />
+                          </td>
+                          <td className="mono">{c.latency_ms}ms</td>
+                          <td className="mono">{c.cpu_pct}%</td>
+                          <td className="mono">{c.error_rate_pct}%</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              <p className="muted">
+                Verification checks execute after controlled remediation runs.
+              </p>
+            )}
+            <div className="stack full-width">
+              <strong>14. Audit Trail ({bundle.auditLogs.length})</strong>
+              {bundle.auditLogs.map((a) => (
+                <div className="code" key={a.id}>
+                  <small className="mono">{formatUtcTime(a.created_at)}</small> ·{" "}
+                  <strong>{a.event_type}</strong> — {a.summary} ({a.actor_name})
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      </div>
+    );
+  }
+
+  const filtered = incidents.filter((inc) => {
+    const matchesSev =
+      severityFilter === "all" || inc.severity === severityFilter;
+    const matchesStatus =
+      statusFilter === "all" || inc.status === statusFilter;
+    const matchesQuery =
+      !searchQuery.trim() ||
+      `${inc.incident_code} ${inc.title} ${inc.service_name} ${inc.summary}`
+        .toLowerCase()
+        .includes(searchQuery.toLowerCase());
+    return matchesSev && matchesStatus && matchesQuery;
+  });
+
+  return (
+    <section className="panel incident-panel">
+      <div className="panel-head wrap">
+        <div className="panel-name">
+          <ShieldAlert />
+          <h2>Incident Management Queue</h2>
+          <span className="count">{filtered.length}</span>
+        </div>
+
+        <div className="inline">
+          <div className="search-inline">
+            <Search size={14} />
+            <input
+              aria-label="Search incidents"
+              placeholder="Search code, title, service…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </div>
+
+          <label className="range">
+            <ListFilter size={13} />
+            <select
+              aria-label="Filter by severity"
+              value={severityFilter}
+              onChange={(e) => setSeverityFilter(e.target.value)}
+            >
+              <option value="all">All Severities</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+          </label>
+
+          <select
+            aria-label="Filter by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+          >
+            <option value="all">All Statuses</option>
+            <option value="DETECTED">DETECTED</option>
+            <option value="INVESTIGATING">INVESTIGATING</option>
+            <option value="AWAITING_APPROVAL">AWAITING APPROVAL</option>
+            <option value="EXECUTING">EXECUTING</option>
+            <option value="VERIFYING">VERIFYING</option>
+            <option value="RESOLVED">RESOLVED</option>
+            <option value="FAILED">FAILED</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Incident</th>
+              <th>Severity</th>
+              <th>Affected Service</th>
+              <th>Lifecycle Status</th>
+              <th>AI Diagnosis</th>
+              <th>MTTR</th>
+              <th>Detected</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.map((inc) => (
+              <tr key={inc.id} onClick={() => onOpenDetail(inc.id)}>
+                <td>
+                  <span className="incident-title">{inc.title}</span>
+                  <small className="mono block muted">{inc.incident_code}</small>
+                </td>
+                <td>
+                  <StatusPill text={inc.severity} />
+                </td>
+                <td>{inc.service_name}</td>
+                <td>
+                  <StatusPill text={inc.status} />
+                </td>
+                <td>
+                  <StatusPill text={inc.ai_status} />
+                </td>
+                <td className="mono">
+                  {inc.mttr_seconds ? `${inc.mttr_seconds}s` : "—"}
+                </td>
+                <td className="mono">{formatUtcTime(inc.detected_at)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!filtered.length && (
+          <p className="empty">No incidents match the selected filters.</p>
+        )}
+      </div>
+    </section>
+  );
+}

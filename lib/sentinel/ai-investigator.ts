@@ -1,0 +1,426 @@
+import {
+  AIInvestigationOutputSchema,
+  type AIInvestigationOutput,
+  type IncidentEvidence,
+  type KnowledgeBaseEntry,
+  type LogEntry,
+  type MetricSample,
+  type MonitoredService,
+  type RemediationActionId,
+} from "./types";
+import { ACTION_REGISTRY } from "./remediation-registry";
+import { redactSensitiveText } from "./security";
+
+export interface InvestigationContext {
+  incidentCode: string;
+  incidentTitle: string;
+  incidentSummary: string;
+  severity: string;
+  service: MonitoredService;
+  dependencies: string[];
+  metrics: MetricSample[];
+  logs: LogEntry[];
+  evidence: IncidentEvidence[];
+  historicalKb: KnowledgeBaseEntry[];
+}
+
+export interface InvestigationRunResult {
+  report: AIInvestigationOutput;
+  model: string;
+  status: "completed" | "fallback";
+  latencyMs: number;
+  validationNotes: string[];
+}
+
+const GEMINI_TIMEOUT_MS = 18_000;
+
+function pickDeterministicFallbackAction(ctx: InvestigationContext): RemediationActionId {
+  const txt = `${ctx.incidentTitle} ${ctx.incidentSummary} ${ctx.logs.map((l) => l.message).join(" ")}`.toLowerCase();
+  if (txt.includes("pool") || txt.includes("connection") || ctx.service.slug === "database-service") {
+    return "recycle_connection_pool";
+  }
+  if (txt.includes("cpu") || txt.includes("queue") || ctx.service.slug === "background-worker") {
+    return "scale_worker";
+  }
+  if (txt.includes("deploy") || txt.includes("regression") || txt.includes("error") || ctx.service.metadata?.persistent_fault) {
+    return "rollback_release";
+  }
+  if (ctx.service.status === "unhealthy") {
+    return "restart_service";
+  }
+  return "restart_service";
+}
+
+/**
+ * Deterministic evidence-grounded fallback used ONLY if Gemini API is unreachable
+ * or returns invalid schema output. Never mislabeled as live LLM output.
+ */
+export function buildFallbackInvestigation(
+  ctx: InvestigationContext,
+  reason: string,
+): InvestigationRunResult {
+  const actionId = pickDeterministicFallbackAction(ctx);
+  const actionSpec = ACTION_REGISTRY[actionId];
+  const citedEvidence = ctx.evidence.slice(0, 3).map((e) => ({
+    evidence_type: e.evidence_type,
+    evidence_id: e.reference_id,
+    explanation: `${e.title}: ${e.summary}`,
+  }));
+
+  if (!citedEvidence.length && ctx.metrics.length) {
+    const m = ctx.metrics[0];
+    citedEvidence.push({
+      evidence_type: "metric",
+      evidence_id: m.id,
+      explanation: `Latest sample recorded latency=${m.latency_ms}ms, cpu=${m.cpu_pct}%, error_rate=${m.error_rate_pct}%.`,
+    });
+  }
+
+  if (!citedEvidence.length) {
+    citedEvidence.push({
+      evidence_type: "alert",
+      evidence_id: ctx.incidentCode,
+      explanation: `Observed incident summary: ${ctx.incidentSummary}`,
+    });
+  }
+
+  const report: AIInvestigationOutput = {
+    incident_summary: `${ctx.incidentTitle} affecting ${ctx.service.name} (${ctx.severity.toUpperCase()} severity). ${ctx.incidentSummary}`,
+    likely_root_cause:
+      ctx.logs.find((l) => l.level === "ERROR" || l.level === "CRITICAL")?.message ??
+      `Elevated resource/latency telemetry observed on ${ctx.service.name} relative to rolling baseline.`,
+    confidence: ctx.evidence.length >= 2 ? 0.72 : 0.48,
+    uncertainty_note: `Deterministic fallback synthesis active (${reason}). Operator verification recommended prior to approval.`,
+    supporting_evidence: citedEvidence,
+    alternative_causes: [
+      "Upstream traffic burst exceeding provisioned concurrency",
+      "Downstream dependency slowdown propagating across synchronous calls",
+    ],
+    recommended_action: {
+      action_id: actionId,
+      reason: `Selected ${actionSpec.label} from allowlist based on ${ctx.service.name} telemetry signature.`,
+      expected_result: actionSpec.expected_effect,
+      requires_approval: true,
+    },
+    verification_plan: [
+      `Confirm ${ctx.service.name} health probe transitions to healthy`,
+      "Verify response latency returns below workspace warning threshold for 3 consecutive samples",
+      "Verify error rate stabilizes below workspace error threshold",
+    ],
+  };
+
+  return {
+    report,
+    model: "deterministic-fallback-v1",
+    status: "fallback",
+    latencyMs: 1,
+    validationNotes: [reason],
+  };
+}
+
+function buildValidReferenceSet(ctx: InvestigationContext): Set<string> {
+  const ids = new Set<string>();
+  for (const e of ctx.evidence) ids.add(e.reference_id);
+  for (const m of ctx.metrics) ids.add(m.id);
+  for (const l of ctx.logs) ids.add(l.id);
+  for (const k of ctx.historicalKb) ids.add(k.id);
+  ids.add(ctx.incidentCode);
+  return ids;
+}
+
+async function callGeminiJson(
+  apiKey: string,
+  model: string,
+  prompt: string,
+): Promise<{ text: string; model: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseMimeType: "application/json",
+            temperature: 0.15,
+            maxOutputTokens: 1400,
+          },
+        }),
+      },
+    );
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      throw new Error(`Gemini HTTP ${res.status} on ${model}: ${redactSensitiveText(errBody.slice(0, 220))}`);
+    }
+
+    const payload = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const text = payload.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) {
+      throw new Error(`Gemini returned empty candidate text on ${model}`);
+    }
+    return { text, model };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * Executes evidence-grounded root-cause analysis using Gemini API with strict
+ * Zod validation, cited evidence ID verification, allowlist enforcement, and bounded retries.
+ */
+export async function investigateIncidentWithGemini(
+  ctx: InvestigationContext,
+): Promise<InvestigationRunResult> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return buildFallbackInvestigation(ctx, "GEMINI_API_KEY is not configured");
+  }
+
+  const allowedActionIds = Object.keys(ACTION_REGISTRY);
+  const validRefs = buildValidReferenceSet(ctx);
+
+  const boundedMetrics = ctx.metrics.slice(0, 8).map((m) => ({
+    evidence_id: m.id,
+    recorded_at: m.recorded_at,
+    latency_ms: m.latency_ms,
+    cpu_pct: m.cpu_pct,
+    memory_pct: m.memory_pct,
+    error_rate_pct: m.error_rate_pct,
+    is_anomalous: m.is_anomalous,
+    anomaly_score: m.anomaly_score,
+  }));
+
+  const boundedLogs = ctx.logs.slice(0, 8).map((l) => ({
+    evidence_id: l.id,
+    level: l.level,
+    message: redactSensitiveText(l.message),
+    request_id: l.request_id,
+    logged_at: l.logged_at,
+  }));
+
+  const boundedEvidence = ctx.evidence.slice(0, 10).map((e) => ({
+    evidence_type: e.evidence_type,
+    evidence_id: e.reference_id,
+    title: e.title,
+    summary: e.summary,
+  }));
+
+  const boundedKb = ctx.historicalKb.slice(0, 4).map((k) => ({
+    evidence_id: k.id,
+    service_name: k.service_name,
+    problem_pattern: k.problem_pattern,
+    root_cause: k.root_cause,
+    remediation_action: k.remediation_action,
+    resolution_seconds: k.resolution_seconds,
+  }));
+
+  const prompt = `You are Project Sentinel's Autonomous SRE Root-Cause Investigation Engine.
+Analyze ONLY the provided real operational evidence. Never fabricate metrics, logs, or evidence_id values.
+If supporting evidence is thin or ambiguous, state uncertainty clearly in uncertainty_note and lower confidence.
+You MUST recommend ONLY one action_id from this strict allowlist: ${JSON.stringify(allowedActionIds)}.
+Never suggest shell commands or unrestricted actions.
+
+INCIDENT:
+${JSON.stringify(
+  {
+    incident_code: ctx.incidentCode,
+    title: ctx.incidentTitle,
+    summary: ctx.incidentSummary,
+    severity: ctx.severity,
+    service: {
+      slug: ctx.service.slug,
+      name: ctx.service.name,
+      status: ctx.service.status,
+      active_version: ctx.service.active_version,
+      previous_stable_version: ctx.service.previous_stable_version,
+      replica_count: ctx.service.replica_count,
+      latency_ms: ctx.service.latency_ms,
+      cpu_pct: ctx.service.cpu_pct,
+      memory_pct: ctx.service.memory_pct,
+      error_rate_pct: ctx.service.error_rate_pct,
+      persistent_fault: Boolean(ctx.service.metadata?.persistent_fault),
+    },
+    dependencies: ctx.dependencies,
+    evidence_records: boundedEvidence,
+    recent_metrics: boundedMetrics,
+    recent_logs: boundedLogs,
+    historical_kb_context: boundedKb,
+  },
+  null,
+  2,
+)}
+
+Respond strictly with a single JSON object matching this exact schema:
+{
+  "incident_summary": "string",
+  "likely_root_cause": "string",
+  "confidence": 0.0 to 1.0,
+  "uncertainty_note": "string (empty if evidence is conclusive, otherwise explain gaps)",
+  "supporting_evidence": [
+    { "evidence_type": "metric|log|alert|dependency|historical_kb|probe", "evidence_id": "EXACT_ID_FROM_INPUT", "explanation": "string" }
+  ],
+  "alternative_causes": ["string"],
+  "recommended_action": {
+    "action_id": "one of ${allowedActionIds.join(" | ")}",
+    "reason": "string",
+    "expected_result": "string",
+    "requires_approval": true
+  },
+  "verification_plan": ["string", "string", "string"]
+}`;
+
+  const candidates = [
+    process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+  ];
+  const uniqueModels = Array.from(new Set(candidates));
+
+  const start = Date.now();
+  const validationNotes: string[] = [];
+
+  for (const model of uniqueModels) {
+    try {
+      const { text } = await callGeminiJson(apiKey, model, prompt);
+      const parsedRaw = JSON.parse(text);
+      const parsed = AIInvestigationOutputSchema.safeParse(parsedRaw);
+
+      if (!parsed.success) {
+        validationNotes.push(
+          `Schema validation rejected ${model}: ${parsed.error.issues.map((i) => i.message).join("; ")}`,
+        );
+        continue;
+      }
+
+      // Cross-verify cited evidence IDs against actual workspace records
+      const verifiedEvidence = parsed.data.supporting_evidence.filter((item) =>
+        validRefs.has(item.evidence_id),
+      );
+
+      let report = parsed.data;
+      if (verifiedEvidence.length === 0) {
+        validationNotes.push(
+          `Model ${model} cited unverified evidence IDs; attaching verified primary evidence and lowering confidence.`,
+        );
+        const fallbackEv = ctx.evidence.slice(0, 2).map((e) => ({
+          evidence_type: e.evidence_type,
+          evidence_id: e.reference_id,
+          explanation: `${e.title}: ${e.summary}`,
+        }));
+        report = {
+          ...report,
+          confidence: Math.min(report.confidence, 0.55),
+          uncertainty_note:
+            report.uncertainty_note ||
+            "Primary evidence IDs re-grounded against persisted telemetry records.",
+          supporting_evidence: fallbackEv.length
+            ? fallbackEv
+            : [
+                {
+                  evidence_type: "alert",
+                  evidence_id: ctx.incidentCode,
+                  explanation: ctx.incidentSummary,
+                },
+              ],
+        };
+      } else {
+        report = { ...report, supporting_evidence: verifiedEvidence };
+      }
+
+      // Always enforce server approval for remediation actions
+      report = {
+        ...report,
+        recommended_action: {
+          ...report.recommended_action,
+          requires_approval: true,
+        },
+      };
+
+      return {
+        report,
+        model,
+        status: "completed",
+        latencyMs: Date.now() - start,
+        validationNotes,
+      };
+    } catch (err) {
+      validationNotes.push(
+        err instanceof Error ? redactSensitiveText(err.message) : "Unknown Gemini error",
+      );
+    }
+  }
+
+  return buildFallbackInvestigation(
+    ctx,
+    validationNotes.join(" | ") || "Gemini API temporarily unavailable",
+  );
+}
+
+/**
+ * Grounded conversational SRE copilot answering questions strictly from incident telemetry & evidence.
+ */
+export async function askIncidentAssistant(params: {
+  question: string;
+  ctx: InvestigationContext;
+}): Promise<{ answer: string; model: string; status: "completed" | "fallback" }> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  const cleanQ = redactSensitiveText(params.question.trim());
+
+  if (!apiKey) {
+    return {
+      answer: `Based on recorded evidence for ${params.ctx.incidentCode} (${params.ctx.service.name}): ${params.ctx.incidentSummary}. Recommended allowlisted action: ${pickDeterministicFallbackAction(params.ctx)}. (Gemini API key unavailable; deterministic summary returned.)`,
+      model: "deterministic-fallback-v1",
+      status: "fallback",
+    };
+  }
+
+  const prompt = `You are Project Sentinel's SRE Operations Copilot.
+Answer the operator's question concisely using ONLY the incident telemetry, logs, dependencies, and KB context below.
+If data is missing, say so explicitly. Never invent shell commands or credentials.
+
+Incident: ${params.ctx.incidentCode} · ${params.ctx.incidentTitle} (${params.ctx.severity})
+Service: ${params.ctx.service.name} (status=${params.ctx.service.status}, latency=${params.ctx.service.latency_ms}ms, cpu=${params.ctx.service.cpu_pct}%, mem=${params.ctx.service.memory_pct}%, err=${params.ctx.service.error_rate_pct}%, version=${params.ctx.service.active_version}, replicas=${params.ctx.service.replica_count})
+Summary: ${params.ctx.incidentSummary}
+Dependencies: ${params.ctx.dependencies.join(", ") || "None"}
+Recent Logs: ${params.ctx.logs.slice(0, 5).map((l) => `[${l.level}] ${l.message}`).join(" | ") || "None"}
+Historical KB: ${params.ctx.historicalKb.slice(0, 2).map((k) => `${k.problem_pattern} -> ${k.remediation_action}`).join(" | ") || "None"}
+
+Operator Question: ${cleanQ}
+
+Respond with JSON: { "answer": "concise technical answer grounded in the evidence above" }`;
+
+  const candidates = [
+    process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+  ];
+
+  for (const model of Array.from(new Set(candidates))) {
+    try {
+      const { text } = await callGeminiJson(apiKey, model, prompt);
+      const parsed = JSON.parse(text) as { answer?: unknown };
+      if (typeof parsed.answer === "string" && parsed.answer.trim().length > 0) {
+        return { answer: parsed.answer.trim(), model, status: "completed" };
+      }
+    } catch {
+      // Try next fallback model
+    }
+  }
+
+  return {
+    answer: `Evidence summary for ${params.ctx.incidentCode}: ${params.ctx.incidentSummary}. Latest logs: ${params.ctx.logs[0]?.message ?? "none recorded"}.`,
+    model: "deterministic-fallback-v1",
+    status: "fallback",
+  };
+}
