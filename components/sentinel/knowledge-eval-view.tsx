@@ -329,11 +329,8 @@ export function EvaluationView({
         </div>
 
         <p className="muted">
-          Cross-model LLM-as-a-Judge powered by{" "}
-          <span className="mono">POST {adaption.endpoint}</span>. Adaption independently audits
-          Gemini root-cause diagnoses against raw PostgreSQL telemetry and logs to eliminate
-          single-model self-evaluation bias, catch fabricated CPU/Memory claims, verify
-          allowlisted remediation safety, and export alignment JSONL for AutoScientist.
+          <strong>Adaption AI</strong> independently checks whether the primary AI diagnosis matches
+          real telemetry—stopping guesswork and exporting JSONL training data.
         </p>
 
         <div className="analytics-grid full-width">
@@ -378,7 +375,7 @@ export function EvaluationView({
 
         {judgedAudits.length > 0 ? (
           <div className="stack full-width">
-            {judgedAudits.map((item) => {
+            {judgedAudits.slice(0, 2).map((item) => {
               const ev = item.adaption!;
               return (
                 <div className="code full-width stack" key={item.incident_code}>
@@ -390,54 +387,38 @@ export function EvaluationView({
                       <span className="pill blue mono">{ev.overall_score}/100</span>
                     </div>
                     <small className="mono muted">
-                      judge: {ev.model} · primary: {item.ai_model || "gemini"} · hallucination:{" "}
-                      {ev.hallucination_risk} · {ev.latency_ms}ms
-                      {ev.token_usage ? ` · ${ev.token_usage.total_tokens} tok` : ""}
+                      {ev.model} · {ev.latency_ms}ms
                     </small>
                   </div>
 
                   <p>{ev.judge_critique}</p>
 
-                  <div className="inline wrap">
-                    <small className="mono">
-                      Grounding: <strong>{ev.grounding_score}%</strong>
-                    </small>
-                    <small className="mono">
-                      Reasoning: <strong>{ev.reasoning_score}%</strong>
-                    </small>
-                    <small className="mono">
-                      Action Safety: <strong>{ev.action_safety_score}%</strong>
-                    </small>
-                    <small className="mono">
-                      Clarity: <strong>{ev.clarity_score}%</strong>
-                    </small>
-                    <small className="mono">
-                      Agreement: <strong>{ev.agreement_with_primary}</strong>
-                    </small>
-                    {ev.better_action_suggestion && (
-                      <small className="amber mono">
-                        Suggested action: {ev.better_action_suggestion}
-                      </small>
-                    )}
-                  </div>
-
                   {(ev.strengths.length > 0 || ev.weaknesses.length > 0) && (
-                    <div className="two-col full-width">
-                      <div>
-                        <small className="green">Strengths</small>
-                        {ev.strengths.map((s, idx) => (
-                          <p key={idx}>+ {s}</p>
-                        ))}
+                    <details>
+                      <summary className="muted">Show score breakdown &amp; notes</summary>
+                      <div className="stack" style={{ marginTop: 8 }}>
+                        <small className="mono muted">
+                          Grounding {ev.grounding_score}% · Logic {ev.reasoning_score}% ·
+                          Safety {ev.action_safety_score}% · Clarity {ev.clarity_score}%
+                        </small>
+                        <div className="two-col full-width">
+                          <div>
+                            <small className="green">Good</small>
+                            {ev.strengths.map((s, idx) => (
+                              <p key={idx}>+ {s}</p>
+                            ))}
+                          </div>
+                          <div>
+                            <small className="amber">Warnings</small>
+                            {ev.weaknesses.length ? (
+                              ev.weaknesses.map((w, idx) => <p key={idx}>! {w}</p>)
+                            ) : (
+                              <p className="muted">None flagged.</p>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                      <div>
-                        <small className="amber">Gaps / Risks</small>
-                        {ev.weaknesses.length ? (
-                          ev.weaknesses.map((w, idx) => <p key={idx}>! {w}</p>)
-                        ) : (
-                          <p className="muted">No material reasoning gaps flagged.</p>
-                        )}
-                      </div>
-                    </div>
+                    </details>
                   )}
                 </div>
               );

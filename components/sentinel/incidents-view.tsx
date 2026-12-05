@@ -23,6 +23,7 @@ import {
   StatusPill,
   formatShortDateTime,
   formatUtcTime,
+  getFriendlyActionName,
   type SentinelPage,
 } from "./ui-helpers";
 import type { IncidentBundle } from "@/lib/sentinel/incident-loader";
@@ -65,6 +66,7 @@ export function IncidentsView({
   const [fixingAll, setFixingAll] = useState(false);
   const [clearingFailed, setClearingFailed] = useState(false);
   const [showAllIncidents, setShowAllIncidents] = useState(false);
+  const [showAllAudit, setShowAllAudit] = useState(false);
 
   useEffect(() => {
     if (!detailOpen || !selectedIncidentId) return;
@@ -293,18 +295,31 @@ export function IncidentsView({
           <section className="panel content-card">
             <div className="panel-name">
               <History size={16} />
-              <h3>3. Incident Lifecycle Timeline</h3>
+              <h3>3. Recent Activity ({bundle.auditLogs.length})</h3>
             </div>
             <div className="timeline-list">
-              {bundle.auditLogs.map((evt) => (
-                <div className="timeline-item" key={evt.id}>
-                  <div className="timeline-meta">
-                    <StatusPill text={evt.event_type} />
-                    <small className="mono">{formatUtcTime(evt.created_at)}</small>
+              {bundle.auditLogs
+                .slice(0, showAllAudit ? bundle.auditLogs.length : 3)
+                .map((evt) => (
+                  <div className="timeline-item" key={evt.id}>
+                    <div className="timeline-meta">
+                      <StatusPill text={evt.event_type} />
+                      <small className="mono">{formatUtcTime(evt.created_at)}</small>
+                    </div>
+                    <p>{evt.summary}</p>
                   </div>
-                  <p>{evt.summary}</p>
-                </div>
-              ))}
+                ))}
+              {bundle.auditLogs.length > 3 && (
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setShowAllAudit((v) => !v)}
+                >
+                  {showAllAudit
+                    ? "Show less (3)"
+                    : `Show all (${bundle.auditLogs.length})`}
+                </button>
+              )}
             </div>
           </section>
         </div>
@@ -312,9 +327,9 @@ export function IncidentsView({
         {/* 4. Related Alerts & 5. Relevant Operational Logs */}
         <div className="two-col">
           <section className="panel content-card">
-            <h3>4. Related Threshold &amp; Statistical Alerts</h3>
+            <h3>4. Related Threshold Alerts ({bundle.alerts.length})</h3>
             <div className="stack full-width">
-              {bundle.alerts.map((a) => (
+              {bundle.alerts.slice(0, 3).map((a) => (
                 <div className="code" key={a.id}>
                   <div className="inline">
                     <StatusPill text={a.severity} />
@@ -322,10 +337,6 @@ export function IncidentsView({
                     <small className="mono">{formatUtcTime(a.triggered_at)}</small>
                   </div>
                   <p>{a.title}</p>
-                  <small className="mono muted">
-                    observed={a.observed_value} · threshold={a.threshold_value} ·
-                    baseline={a.baseline_mean} · z={a.z_score}
-                  </small>
                 </div>
               ))}
               {!bundle.alerts.length && (
@@ -335,15 +346,14 @@ export function IncidentsView({
           </section>
 
           <section className="panel content-card">
-            <h3>5. Relevant Operational Logs</h3>
+            <h3>5. Recent Logs ({bundle.logs.length})</h3>
             <div className="stack full-width">
-              {bundle.logs.slice(0, 8).map((l) => (
+              {bundle.logs.slice(0, 3).map((l) => (
                 <div className="log-entry" key={l.id}>
                   <div className="log-row-static">
                     <small className="mono">{formatUtcTime(l.logged_at)}</small>
                     <StatusPill text={l.level} />
                     <span>{l.message}</span>
-                    <small className="mono muted">{l.request_id}</small>
                   </div>
                 </div>
               ))}
@@ -421,30 +431,35 @@ export function IncidentsView({
                 <span>{inc.ai_raw_report.uncertainty_note}</span>
               </div>
             )}
-            <div className="stack full-width">
-              <strong>10. Alternative Possible Causes</strong>
-              {(inc.ai_alternative_causes ?? []).length ? (
-                inc.ai_alternative_causes.map((alt, i) => (
-                  <div className="code" key={i}>
-                    {i + 1}. {alt}
-                  </div>
-                ))
-              ) : (
-                <p className="muted">Run AI investigation to enumerate alternative hypotheses.</p>
-              )}
-            </div>
+            {(inc.ai_alternative_causes ?? []).length > 0 && (
+              <details>
+                <summary className="muted">
+                  10. Other Possible Causes ({inc.ai_alternative_causes.length})
+                </summary>
+                <div className="stack full-width" style={{ marginTop: 8 }}>
+                  {inc.ai_alternative_causes.map((alt, i) => (
+                    <div className="code" key={i}>
+                      {i + 1}. {alt}
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
           </section>
 
           <section className="panel content-card">
             <div className="eyebrow">
-              <Database size={12} /> 8. SUPPORTING VERIFIED EVIDENCE LEDGER
+              <Database size={12} /> 8. VERIFIED EVIDENCE RECEIPTS ({bundle.evidence.length})
             </div>
+            <small className="muted">
+              Saved facts from telemetry &amp; logs so AI guesses stay grounded.
+            </small>
             <div className="stack full-width">
-              {bundle.evidence.map((ev) => (
+              {bundle.evidence.slice(0, 3).map((ev) => (
                 <div className="code" key={ev.id}>
                   <div className="inline">
                     <StatusPill text={ev.evidence_type} />
-                    <small className="mono muted">ref: {ev.reference_id.slice(0, 12)}</small>
+                    <small className="mono muted">{ev.reference_id.slice(0, 12)}</small>
                   </div>
                   <strong>{ev.title}</strong>
                   <p>{ev.summary}</p>
@@ -460,15 +475,15 @@ export function IncidentsView({
         {/* 11, 12, 13, 14: Recommended Remediation, Recovery Status, Verification Results, Audit History */}
         <div className="two-col">
           <section className="panel content-card">
-            <h3>11 &amp; 12. AI Smart Strategy, Remediation &amp; Cloud Proof</h3>
+            <h3>11 &amp; 12. Fix Plan &amp; Website Impact</h3>
             <SmartStrategyPanel strategy={inc.ai_raw_report?.smart_remediation_strategy} />
             <CloudProofPanel proof={inc.ai_raw_report?.last_execution_proof} />
             {latestRun ? (
               <div className="stack full-width">
                 <div className="info-grid">
                   <div>
-                    <small>Execution Guardrail Category</small>
-                    <b className="mono">{latestRun.action_id}</b>
+                    <small>Safe Action</small>
+                    <b>{getFriendlyActionName(latestRun.action_id)}</b>
                   </div>
                   <div>
                     <small>Approval Status</small>
@@ -541,15 +556,19 @@ export function IncidentsView({
                 Verification checks execute after controlled remediation runs.
               </p>
             )}
-            <div className="stack full-width">
-              <strong>14. Audit Trail ({bundle.auditLogs.length})</strong>
-              {bundle.auditLogs.map((a) => (
-                <div className="code" key={a.id}>
-                  <small className="mono">{formatUtcTime(a.created_at)}</small> ·{" "}
-                  <strong>{a.event_type}</strong> — {a.summary} ({a.actor_name})
-                </div>
-              ))}
-            </div>
+            <details className="full-width">
+              <summary className="muted">
+                14. Full Audit History ({bundle.auditLogs.length})
+              </summary>
+              <div className="stack full-width" style={{ marginTop: 8 }}>
+                {bundle.auditLogs.slice(0, 8).map((a) => (
+                  <div className="code" key={a.id}>
+                    <small className="mono">{formatUtcTime(a.created_at)}</small> ·{" "}
+                    <strong>{a.event_type}</strong> — {a.summary}
+                  </div>
+                ))}
+              </div>
+            </details>
           </section>
         </div>
       </div>

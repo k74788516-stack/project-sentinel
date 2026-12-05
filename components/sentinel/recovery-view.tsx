@@ -18,6 +18,7 @@ import {
   SmartStrategyPanel,
   StatusPill,
   formatUtcTime,
+  getFriendlyActionName,
   type SentinelPage,
 } from "./ui-helpers";
 import type { DashboardPayload } from "./overview-view";
@@ -211,8 +212,8 @@ export function RecoveryView({
 
               <div className="info-grid">
                 <div>
-                  <small>Execution Guardrail Category</small>
-                  <b className="mono">{activeRun.action_id}</b>
+                  <small>Safe Action</small>
+                  <b>{getFriendlyActionName(activeRun.action_id)}</b>
                 </div>
                 <div>
                   <small>Risk Level</small>
@@ -231,14 +232,15 @@ export function RecoveryView({
                 </div>
               </div>
 
-              <div className="code full-width">
-                <strong>Rationale:</strong> {activeRun.reason}
-                <br />
-                <small className="muted">
-                  Expected outcome: {activeRun.expected_result} · Idempotency key:{" "}
-                  {activeRun.idempotency_key}
-                </small>
-              </div>
+              <details>
+                <summary className="muted">Show technical summary &amp; ID</summary>
+                <div className="code full-width" style={{ marginTop: 6 }}>
+                  <p>{activeRun.reason}</p>
+                  <small className="muted">
+                    Expected: {activeRun.expected_result} · Key: {activeRun.idempotency_key}
+                  </small>
+                </div>
+              </details>
 
               {/* Step A: Human Approval Gate */}
               {activeRun.approval_status === "pending" && (

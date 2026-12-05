@@ -17,6 +17,7 @@ import {
   SmartStrategyPanel,
   StatusPill,
   formatUtcTime,
+  getFriendlyActionName,
   type SentinelPage,
 } from "./ui-helpers";
 import type { IncidentBundle } from "@/lib/sentinel/incident-loader";
@@ -66,6 +67,7 @@ export function InvestigationView({
   const [asking, setAsking] = useState(false);
   const [turns, setTurns] = useState<CopilotTurn[]>([]);
   const [showAllEvidence, setShowAllEvidence] = useState(false);
+  const [showAllLogs, setShowAllLogs] = useState(false);
   const [historyAnalysis, setHistoryAnalysis] =
     useState<AdaptionHistoryAnalysis | null>(null);
   const [analyzingHistory, setAnalyzingHistory] = useState(false);
@@ -109,6 +111,7 @@ export function InvestigationView({
         if (active) {
           setBundle(payload);
           setShowAllEvidence(false);
+          setShowAllLogs(false);
           const persisted = payload.incident.ai_raw_report?.history_analysis ?? null;
           setHistoryAnalysis(persisted);
           if (!persisted && !autoAnalyzedRef.current.has(payload.incident.id)) {
@@ -453,8 +456,7 @@ export function InvestigationView({
                 )}
               </div>
               <small className="muted">
-                Verified PostgreSQL telemetry, log, and postmortem IDs passed into AI prompts
-                and checked by Adaption Judge so the AI cannot fabricate causes.
+                Saved telemetry receipts used so the AI only states real measured facts.
               </small>
               <div className="stack full-width">
                 {bundle.evidence
@@ -499,7 +501,6 @@ export function InvestigationView({
                   </div>
 
                   <h3>{inc.ai_root_cause}</h3>
-                  {report?.incident_summary && <p>{report.incident_summary}</p>}
 
                   {report?.uncertainty_note && (
                     <div className="notice">
@@ -512,29 +513,16 @@ export function InvestigationView({
                   <CloudProofPanel proof={report?.last_execution_proof} />
 
                   {report?.recommended_action && (
-                    <div className="code">
+                    <div className="code row-between full-width wrap">
                       <div className="inline">
                         <ShieldCheck size={14} className="green" />
                         <strong>
-                          Server Execution Guardrail Action:{" "}
-                          {report.recommended_action.action_id}
+                          Safe Action: {getFriendlyActionName(report.recommended_action.action_id)}
                         </strong>
                       </div>
-                      <p>{report.recommended_action.reason}</p>
-                      <small className="muted">
-                        Expected impact: {report.recommended_action.expected_result}
+                      <small className="mono muted">
+                        {report.recommended_action.action_id}
                       </small>
-                    </div>
-                  )}
-
-                  {inc.ai_verification_plan?.length > 0 && (
-                    <div className="stack full-width">
-                      <strong>Verification Plan</strong>
-                      {inc.ai_verification_plan.map((step, i) => (
-                        <div className="code" key={i}>
-                          {i + 1}. {step}
-                        </div>
-                      ))}
                     </div>
                   )}
 
@@ -544,32 +532,34 @@ export function InvestigationView({
                         <div className="inline">
                           <StatusPill text={report.adaption_evaluation.verdict} />
                           <strong>
-                            Adaption AI Judge Audit ({report.adaption_evaluation.overall_score}/100)
+                            AI Quality Check ({report.adaption_evaluation.overall_score}/100)
                           </strong>
                         </div>
                         <small className="mono muted">
-                          model: {report.adaption_evaluation.model} · hallucination risk:{" "}
-                          {report.adaption_evaluation.hallucination_risk}
+                          {report.adaption_evaluation.model}
                         </small>
                       </div>
                       <p>{report.adaption_evaluation.judge_critique}</p>
-                      <small className="mono muted">
-                        Grounding {report.adaption_evaluation.grounding_score}% · Reasoning{" "}
-                        {report.adaption_evaluation.reasoning_score}% · Action Safety{" "}
-                        {report.adaption_evaluation.action_safety_score}% · Clarity{" "}
-                        {report.adaption_evaluation.clarity_score}%
-                      </small>
                     </div>
                   )}
 
-                  {inc.ai_alternative_causes?.length > 0 && (
+                  {(inc.ai_verification_plan?.length > 0 ||
+                    inc.ai_alternative_causes?.length > 0) && (
                     <details>
-                      <summary>
-                        Alternative Hypotheses ({inc.ai_alternative_causes.length})
+                      <summary className="muted">
+                        Verification Steps ({inc.ai_verification_plan?.length ?? 0}) &amp;
+                        Other Possibilities ({inc.ai_alternative_causes?.length ?? 0})
                       </summary>
-                      {inc.ai_alternative_causes.map((alt, i) => (
-                        <p key={i}>• {alt}</p>
-                      ))}
+                      <div className="stack full-width" style={{ marginTop: 8 }}>
+                        {inc.ai_verification_plan?.map((step, i) => (
+                          <div className="code" key={i}>
+                            {i + 1}. {step}
+                          </div>
+                        ))}
+                        {inc.ai_alternative_causes?.map((alt, i) => (
+                          <p key={i}>• Possible other cause: {alt}</p>
+                        ))}
+                      </div>
                     </details>
                   )}
                 </div>
@@ -616,20 +606,13 @@ export function InvestigationView({
 
                   <p>{historyAnalysis.executive_summary}</p>
 
-                  <div className="code full-width stack">
-                    <small className="purple">Recurring Historical Patterns</small>
-                    {historyAnalysis.recurring_patterns.map((pat, idx) => (
-                      <p key={idx}>• {pat}</p>
-                    ))}
-                  </div>
-
                   <div className="two-col full-width">
                     <div className="code">
-                      <small className="green">What Worked Previously</small>
+                      <small className="green">What Worked Before</small>
                       <p>{historyAnalysis.effective_precedents}</p>
                     </div>
                     <div className="code">
-                      <small className="amber">Failures to Avoid</small>
+                      <small className="amber">What Didn&apos;t Work</small>
                       <p>{historyAnalysis.failed_approaches_to_avoid}</p>
                     </div>
                   </div>
@@ -637,9 +620,20 @@ export function InvestigationView({
                   <div className="notice full-width">
                     <Sparkles size={14} className="purple" />
                     <span>
-                      <strong>Recommended Lesson:</strong> {historyAnalysis.recommended_lesson}
+                      <strong>Takeaway:</strong> {historyAnalysis.recommended_lesson}
                     </span>
                   </div>
+
+                  <details className="full-width">
+                    <summary className="muted">
+                      Show recurring patterns ({historyAnalysis.recurring_patterns.length})
+                    </summary>
+                    <div className="code full-width stack" style={{ marginTop: 8 }}>
+                      {historyAnalysis.recurring_patterns.map((pat, idx) => (
+                        <p key={idx}>• {pat}</p>
+                      ))}
+                    </div>
+                  </details>
                 </div>
               ) : (
                 <p className="muted">
@@ -747,9 +741,23 @@ export function InvestigationView({
           </div>
 
           <section className="panel content-card">
-            <h3>Correlated Logs Stream ({bundle.logs.length})</h3>
+            <div className="panel-head full-width wrap">
+              <div className="panel-name">
+                <h3>Recent Error &amp; Event Logs</h3>
+                <span className="count">{bundle.logs.length}</span>
+              </div>
+              {bundle.logs.length > 2 && (
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setShowAllLogs((v) => !v)}
+                >
+                  {showAllLogs ? "Show less (2)" : `Show all (${bundle.logs.length})`}
+                </button>
+              )}
+            </div>
             <div className="stack full-width">
-              {bundle.logs.slice(0, 6).map((l) => (
+              {bundle.logs.slice(0, showAllLogs ? bundle.logs.length : 2).map((l) => (
                 <div className="log-entry" key={l.id}>
                   <div className="log-row-static">
                     <small className="mono">{formatUtcTime(l.logged_at)}</small>

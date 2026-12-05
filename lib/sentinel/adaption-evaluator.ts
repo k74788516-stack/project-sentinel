@@ -256,7 +256,7 @@ Watch especially for:
 - Missing uncertainty notes when evidence is thin or ambiguous.
 Allowed remediation actions (strict allowlist): ${JSON.stringify(allowedActionIds)}.
 
-Respond with ONLY a single valid JSON object (no markdown fences) matching this exact structure:
+Respond with ONLY a single valid JSON object (no markdown fences) written in SIMPLE, SHORT PLAIN ENGLISH (under 28 words per field):
 {
   "overall_score": integer 0-100,
   "grounding_score": integer 0-100,
@@ -659,6 +659,8 @@ export async function analyzeIncidentHistoryWithAdaption(params: {
   const instructions = `You are Project Sentinel's Adaption AI Historical Intelligence Analyst.
 Analyze ALL historical incidents, remediation runs (passed vs failed), and Knowledge Base postmortems in relation to the current incident.
 Identify genuine cross-incident patterns, which fixes worked vs which fixes failed repeatedly (and why), and actionable operational insights.
+
+Write in SIMPLE, SHORT PLAIN ENGLISH any website owner can understand (under 25 words per field).
 
 Respond ONLY with a single valid JSON object (no markdown fences) matching this schema:
 {
