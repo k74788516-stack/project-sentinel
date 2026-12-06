@@ -76,24 +76,18 @@ export async function POST(req: NextRequest) {
   const httpsServices = serviceList.filter((s) =>
     s.endpoint_url?.startsWith("https://"),
   );
-
-  if (httpsServices.length === 0) {
-    return safeErrorResponse(
-      400,
-      "No live HTTPS website or backend is registered yet. Connect a website URL first so the stress test hits a real target.",
-      "NO_LIVE_TARGET",
-    );
-  }
-
   const verifiedHttpsServices = httpsServices.filter(
     (s) => s.metadata?.domain_verified === true,
   );
+  const baselineHealthServices = serviceList.filter((s) =>
+    s.endpoint_url?.startsWith("/api/health"),
+  );
 
   const requestedTarget = parsed.data.serviceSlug
-    ? httpsServices.find((s) => s.slug === parsed.data.serviceSlug)
+    ? serviceList.find((s) => s.slug === parsed.data.serviceSlug)
     : undefined;
 
-  if (requestedTarget && requestedTarget.metadata?.domain_verified !== true) {
+  if (requestedTarget?.endpoint_url?.startsWith("https://") && requestedTarget.metadata?.domain_verified !== true) {
     return safeErrorResponse(
       403,
       `Domain ownership verification is required before running load tests against "${requestedTarget.name}". Complete DNS TXT or /.well-known/sentinel-verify.txt verification in Services first.`,
@@ -101,15 +95,29 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  if (verifiedHttpsServices.length === 0) {
+  const eligibleTargets = [...verifiedHttpsServices, ...baselineHealthServices];
+  if (eligibleTargets.length === 0) {
+    if (httpsServices.length > 0) {
+      return safeErrorResponse(
+        403,
+        "None of your registered HTTPS domains have completed ownership verification yet. Verify domain ownership in Services before running external stress tests.",
+        "DOMAIN_UNVERIFIED",
+      );
+    }
     return safeErrorResponse(
-      403,
-      "None of your registered HTTPS domains have completed ownership verification yet. Verify domain ownership in Services before running stress tests.",
-      "DOMAIN_UNVERIFIED",
+      400,
+      "No testable HTTPS website or baseline /api/health service exists in this workspace yet.",
+      "NO_LIVE_TARGET",
     );
   }
 
-  const targetService = requestedTarget ?? verifiedHttpsServices[0];
+  const targetService =
+    requestedTarget &&
+    ((requestedTarget.endpoint_url?.startsWith("https://") &&
+      requestedTarget.metadata?.domain_verified === true) ||
+      requestedTarget.endpoint_url?.startsWith("/api/health"))
+      ? requestedTarget
+      : eligibleTargets[0];
 
   let summary;
   try {
@@ -117,6 +125,8 @@ export async function POST(req: NextRequest) {
       service: targetService,
       preset: parsed.data.preset as StressPresetId,
       grafanaStackId: parsed.data.grafanaStackId || undefined,
+      appOrigin: req.nextUrl.origin,
+      internalCookieHeader: req.headers.get("cookie") || undefined,
     });
   } catch (err) {
     return safeErrorResponse(

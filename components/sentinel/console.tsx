@@ -545,14 +545,23 @@ export function SentinelConsole({
     }
   }
 
+  function getEligibleStressTargets(list: DashboardPayload["services"]) {
+    const verifiedHttps = list.filter(
+      (s) => s.endpoint_url?.startsWith("https://") && s.metadata?.domain_verified === true,
+    );
+    const baselineHealth = list.filter((s) =>
+      s.endpoint_url?.startsWith("/api/health"),
+    );
+    return [...verifiedHttps, ...baselineHealth];
+  }
+
   function openStressModal(preferredSlug?: string) {
-    const httpsServices =
-      data?.services.filter((s) => s.endpoint_url?.startsWith("https://")) ?? [];
-    const fallbackSlug = httpsServices[0]?.slug ?? "";
+    const targets = getEligibleStressTargets(data?.services ?? []);
+    const fallbackSlug = targets[0]?.slug ?? "";
     setStressTargetSlug(
-      preferredSlug && httpsServices.some((s) => s.slug === preferredSlug)
+      preferredSlug && targets.some((s) => s.slug === preferredSlug)
         ? preferredSlug
-        : stressTargetSlug && httpsServices.some((s) => s.slug === stressTargetSlug)
+        : stressTargetSlug && targets.some((s) => s.slug === stressTargetSlug)
           ? stressTargetSlug
           : fallbackSlug,
     );
@@ -633,12 +642,20 @@ export function SentinelConsole({
     setResetting(true);
     try {
       const res = await fetch("/api/telemetry/reset", { method: "POST" });
+      const json = (await res.json().catch(() => ({}))) as {
+        preservedServices?: boolean;
+      };
       if (!res.ok) {
         notify("error", "Baseline restore failed.");
         return;
       }
       await refreshDashboard();
-      notify("success", "Restored clean operational baseline across all services.");
+      notify(
+        "success",
+        json.preservedServices
+          ? "Restored clean healthy baseline while preserving all connected websites & settings."
+          : "Restored clean operational baseline across all services.",
+      );
     } finally {
       setResetting(false);
     }
@@ -977,37 +994,52 @@ export function SentinelConsole({
             </p>
 
             {(() => {
-              const httpsServices = data.services.filter((s) =>
-                s.endpoint_url?.startsWith("https://"),
+              const stressTargets = getEligibleStressTargets(data.services);
+              const unverifiedHttps = data.services.filter(
+                (s) =>
+                  s.endpoint_url?.startsWith("https://") &&
+                  s.metadata?.domain_verified !== true,
               );
-              if (httpsServices.length === 0) {
+              if (stressTargets.length === 0) {
                 return (
                   <div className="notice">
                     <Globe size={15} className="amber" />
                     <span>
-                      Connect at least one live HTTPS website URL in{" "}
-                      <strong>Services</strong> first so Sentinel has a real
-                      public server to stress test.
+                      {unverifiedHttps.length > 0
+                        ? "Verify domain ownership in Services (DNS TXT or /.well-known/sentinel-verify.txt) before load testing your external HTTPS website."
+                        : "Connect at least one verified HTTPS website or baseline /api/health service in Services to run real live stress traffic."}
                     </span>
                   </div>
                 );
               }
               return (
                 <div className="stack">
+                  {unverifiedHttps.length > 0 && (
+                    <div className="notice">
+                      <Globe size={14} className="amber" />
+                      <span>
+                        {unverifiedHttps.map((s) => s.name).join(", ")} require(s) domain ownership verification in <strong>Services</strong> before external load testing.
+                      </span>
+                    </div>
+                  )}
                   <div className="two-col full-width">
                     <label className="field">
-                      Target Live Website / Backend
+                      Target Live Website / Service
                       <select
                         value={
-                          httpsServices.some((s) => s.slug === stressTargetSlug)
+                          stressTargets.some((s) => s.slug === stressTargetSlug)
                             ? stressTargetSlug
-                            : httpsServices[0].slug
+                            : stressTargets[0].slug
                         }
                         onChange={(e) => setStressTargetSlug(e.target.value)}
                       >
-                        {httpsServices.map((s) => (
+                        {stressTargets.map((s) => (
                           <option key={s.id} value={s.slug}>
-                            {s.name} ({s.endpoint_url})
+                            {s.name} (
+                            {s.endpoint_url?.startsWith("https://")
+                              ? s.endpoint_url
+                              : `Baseline ${s.endpoint_url}`}
+                            )
                           </option>
                         ))}
                       </select>

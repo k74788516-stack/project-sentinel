@@ -311,30 +311,68 @@ export async function executeLiveHttpStressWaves(params: {
   service: MonitoredService;
   preset: StressPresetId;
   grafanaStackId?: string;
+  appOrigin?: string;
+  internalCookieHeader?: string;
 }): Promise<RealStressTestSummary> {
   const endpointRaw = params.service.endpoint_url?.trim();
   if (!endpointRaw) {
     throw new Error(
-      `Service "${params.service.name}" has no live HTTPS URL configured to stress test.`,
+      `Service "${params.service.name}" has no HTTP/HTTPS endpoint configured to stress test.`,
     );
   }
 
-  const ssrfCheck = await validateSafeExternalHttpsUrl(endpointRaw);
-  if (!ssrfCheck.valid) {
-    throw new Error(`Stress test blocked by SSRF guard: ${ssrfCheck.reason}`);
+  let isInternalBaseline = false;
+  let targetUrl: string;
+  let k6Promise: Promise<GrafanaK6DispatchOutcome>;
+
+  if (endpointRaw.startsWith("/api/health") && params.appOrigin) {
+    const originUrl = new URL(params.appOrigin);
+    const resolvedInternal = new URL(endpointRaw, originUrl);
+    if (
+      resolvedInternal.origin !== originUrl.origin ||
+      !resolvedInternal.pathname.startsWith("/api/health")
+    ) {
+      throw new Error("Internal baseline stress target must remain strictly same-origin /api/health.");
+    }
+    isInternalBaseline = true;
+    targetUrl = resolvedInternal.toString();
+    const isLoopback =
+      originUrl.hostname === "localhost" || originUrl.hostname === "127.0.0.1";
+    k6Promise = isLoopback
+      ? Promise.resolve({
+          tokenConfigured: Boolean(process.env.GRAFANA_K6_TOKEN?.trim()),
+          triggered: false,
+          stackId: null,
+          projectId: null,
+          loadTestId: null,
+          testRunId: null,
+          dashboardUrl: null,
+          reason:
+            "Skipped external Grafana Cloud k6 trigger on local loopback origin; executed live concurrent HTTP stress waves directly against baseline health endpoint.",
+        })
+      : triggerGrafanaK6CloudRun({
+          targetUrl,
+          serviceName: params.service.name,
+          preset: params.preset,
+          stackIdOverride: params.grafanaStackId,
+        });
+  } else {
+    const ssrfCheck = await validateSafeExternalHttpsUrl(endpointRaw);
+    if (!ssrfCheck.valid) {
+      throw new Error(`Stress test blocked by SSRF guard: ${ssrfCheck.reason}`);
+    }
+    targetUrl = ssrfCheck.url.toString();
+    k6Promise = triggerGrafanaK6CloudRun({
+      targetUrl,
+      serviceName: params.service.name,
+      preset: params.preset,
+      stackIdOverride: params.grafanaStackId,
+    });
   }
-  const targetUrl = ssrfCheck.url.toString();
+
   const cfg = STRESS_PRESETS[params.preset];
   const startedAtMs = Date.now();
   const startedAt = new Date(startedAtMs).toISOString();
-
-  // Trigger optional Grafana Cloud k6 run in parallel while executing real live waves
-  const k6Promise = triggerGrafanaK6CloudRun({
-    targetUrl,
-    serviceName: params.service.name,
-    preset: params.preset,
-    stackIdOverride: params.grafanaStackId,
-  });
 
   const waves: StressWaveSummary[] = [];
   const overallLatencies: number[] = [];
@@ -363,6 +401,9 @@ export async function executeLiveHttpStressWaves(params: {
           headers: {
             "user-agent": "Project-Sentinel-Live-Stress/1.0",
             "x-sentinel-stress-wave": String(w),
+            ...(isInternalBaseline && params.internalCookieHeader
+              ? { cookie: params.internalCookieHeader }
+              : {}),
           },
           signal: AbortSignal.timeout(8000),
         });

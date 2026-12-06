@@ -175,7 +175,7 @@ function createStatefulMockSupabase(initialTables?: Record<string, Row[]>) {
       return this;
     }
 
-    or(_expr: string) {
+    or() {
       return this;
     }
 
@@ -1179,6 +1179,130 @@ describe("FIX 6 & FIX 7 — Cron Monitoring, Null Metrics, Accurate Availability
       else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
       if (prevSec === undefined) delete process.env.SUPABASE_SECRET_KEY;
       else process.env.SUPABASE_SECRET_KEY = prevSec;
+    }
+  });
+
+  it("preserves connected HTTPS services during Restore Baseline and runs Real Stress Test even in baseline /api/health mode", async () => {
+    const ws = makeWorkspace();
+    const realSvc = makeService({
+      slug: "fixmycampus",
+      name: "FixMyCampus",
+      endpoint_url: "https://fixmycampus.example.com",
+      status: "degraded",
+      error_rate_pct: 5,
+      metadata: {
+        domain_verified: true,
+        vercel_project_id: "prj_fx_1",
+        persistent_fault: true,
+      },
+    });
+
+    const dbReset = createStatefulMockSupabase({
+      workspaces: [ws as unknown as Row],
+      monitored_services: [realSvc as unknown as Row],
+      incidents: [{ id: "inc-old", workspace_id: ws.id, status: "DETECTED" }],
+      alerts: [{ id: "alt-old", workspace_id: ws.id, status: "open" }],
+    });
+    mocks.createAdminSupabaseClient.mockReturnValue(dbReset.client);
+    mocks.getWorkspaceSession.mockResolvedValue({
+      canOperate: true,
+      user: { id: "op-admin" },
+      member: {
+        user_id: "op-admin",
+        email: "op@sentinel.test",
+        display_name: "Admin",
+        role: "admin",
+      },
+      workspace: ws,
+      supabase: dbReset.client,
+    });
+
+    const lookupSpy = vi
+      .spyOn(dns, "lookup")
+      .mockResolvedValue([{ address: "93.184.216.34", family: 4 }] as never);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+
+    try {
+      // 1. Restore Baseline preserves FixMyCampus & Vercel config while clearing incidents/faults
+      const resetRes = await resetPost(
+        jsonReq("https://sentinel.test/api/telemetry/reset", "POST"),
+      );
+      expect(resetRes.status).toBe(200);
+      const resetJson = (await resetRes.json()) as {
+        ok: boolean;
+        preservedServices: boolean;
+        servicesCount: number;
+      };
+      expect(resetJson.ok).toBe(true);
+      expect(resetJson.preservedServices).toBe(true);
+      expect(resetJson.servicesCount).toBe(1);
+      expect(dbReset.tables.monitored_services[0].slug).toBe("fixmycampus");
+      expect(dbReset.tables.monitored_services[0].metadata).toMatchObject({
+        domain_verified: true,
+        vercel_project_id: "prj_fx_1",
+      });
+      expect(
+        (dbReset.tables.monitored_services[0].metadata as Record<string, unknown>)
+          .persistent_fault,
+      ).toBeUndefined();
+      expect(dbReset.tables.incidents).toHaveLength(0);
+      expect(dbReset.tables.alerts).toHaveLength(0);
+
+      // 2. Real Stress Test works cleanly when workspace contains only baseline /api/health services
+      const baselineSvc = makeService({
+        id: "base-gw",
+        slug: "api-gateway",
+        name: "API Gateway",
+        tier: "edge",
+        endpoint_url: "/api/health",
+        telemetry_mode: "seed",
+        cpu_pct: 34,
+        memory_pct: 51,
+        metadata: { runtime_telemetry: true },
+      });
+      const dbStress = createStatefulMockSupabase({
+        workspaces: [ws as unknown as Row],
+        monitored_services: [baselineSvc as unknown as Row],
+      });
+      mocks.getWorkspaceSession.mockResolvedValue({
+        canOperate: true,
+        user: { id: "op-admin" },
+        member: {
+          user_id: "op-admin",
+          email: "op@sentinel.test",
+          display_name: "Admin",
+          role: "admin",
+        },
+        workspace: ws,
+        supabase: dbStress.client,
+      });
+
+      const stressRes = await stressTestPost(
+        jsonReq("http://localhost:3000/api/telemetry/stress-test", "POST", {
+          preset: "light",
+          autoInvestigateNow: false,
+        }),
+      );
+      expect(stressRes.status).toBe(200);
+      const stressJson = (await stressRes.json()) as {
+        ok: boolean;
+        summary: {
+          targetServiceName: string;
+          targetUrl: string;
+          totalRequests: number;
+          okRequests: number;
+        };
+      };
+      expect(stressJson.ok).toBe(true);
+      expect(stressJson.summary.targetServiceName).toBe("API Gateway");
+      expect(stressJson.summary.targetUrl).toBe("http://localhost:3000/api/health");
+      expect(stressJson.summary.totalRequests).toBe(45);
+      expect(stressJson.summary.okRequests).toBe(45);
+    } finally {
+      fetchSpy.mockRestore();
+      lookupSpy.mockRestore();
     }
   });
 });
